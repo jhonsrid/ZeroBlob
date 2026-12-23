@@ -1,13 +1,13 @@
 # RPIZeroFirmware
 
-Open firmware for the Raspberry Pi Zero (BCM2835), to replace Broadcom's `bootcode.bin`,
+Open firmware for the Raspberry Pi Zero (BCM2835), to replace Broadcom's closed source `bootcode.bin`,
 `start[_cd].elf` and `fixup[_cd].dat` and run [RPIZeroMonitor](../RPIZeroMonitor), with a picture
 and sound over HDMI.
 
 Code is mostly either from Linux (HDMI, scaler and clock code), or rpi-open-firmware and lk-overlay (RAM, core clock and ARM start-up code).
 
 ## Features
-It's just basic firmware because I didn't want to have to run the Broadcom closed source firmware.
+It's just basic firmware because I didn't want to have to run the Broadcom closed source firmware. This is also much much smaller (because it only supports a small subset of things the real firmware does).
 
 It starts the clocks and RAM, loads `kernel.img` from the SD card, starts the CPU and answers the OS's first requests. The OS then has its console over HDMI, HDMI sound, a USB keyboard, the SD card and basic mailbox services like 'getting cpu temperature'.
 
@@ -34,7 +34,9 @@ then just:
 `make`.
 
 ## Trying bootcode.bin
-Put `build/bootcode.bin` on an existing OS's SD card in place of Broadcom's (but keep broadcoms too because most likely this will only work with RPIZeroMonitor at the moment). It needs only `kernel.img` beside it, and doesn't read `config.txt`. It reports on the serial port (pin 8, 115200 baud) and the green LED:
+There's a ready-built `bootcode.bin` at the top of this repo, so you don't need to build anything to try it (your own build goes in `build/bootcode.bin`).
+
+Put `bootcode.bin` on an existing OS's SD card in place of Broadcom's (but keep broadcoms too because most likely this will only work with RPIZeroMonitor at the moment). It needs only `kernel.img` beside it, and doesn't read `config.txt`. It reports on the serial port (pin 8, 115200 baud) and the green LED:
 
 | LED | |
 |--|--|
