@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Starting the ARM. */
+#ifndef ARM_H
+#define ARM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* The rest is ours: 3.75 MB for the framebuffer, enough for the two pages of 1280x720 that are the
+ * most RPIZeroMonitor asks for (3.52 MB), and 256 KB for this firmware. The OS maps whole MBs. */
+#define ARM_RAM_SIZE    (508u << 20)
+#define ARM_HZ          700000000u
+#define KERNEL_ADDRESS  0x8000u
+
+/* RAM as the ARM sees it: through the L2 cache, which it shares with the GPU's DMA. The OS
+ * counts on this: it adds this to addresses that it gives to the GPU or DMA. */
+#define ARM_RAM         0x40000000u
+
+/* The one in use: RAM_UNCACHED if the ARM wouldn't start with ARM_RAM. */
+extern uint32_t arm_ram;
+
+enum arm_result {
+    ARM_OK,
+    ARM_NO_CLOCK = 1,
+    ARM_NO_POWER = 2,           /* and it never ran. See arm_power_problem */
+    ARM_NEVER_RAN = 3,
+    ARM_NO_PERIPHERALS = 4,     /* it runs, but its first use of them didn't finish */
+    ARM_NO_KERNEL = 5,          /* it works, but the OS didn't turn on the LED */
+    ARM_NO_REQUEST = 6,         /* the OS did, but its first request never came */
+};
+/* The kernel is already in RAM. */
+enum arm_result arm_start(void);
+/* Run it at half speed, or full speed again. It carries on running meanwhile. */
+void arm_slow(bool slow);
+bool arm_is_slow(void);
+
+extern uint32_t arm_measured_hz;        /* by the ARM as it starts, at full speed; 0 if it didn't say */
+extern unsigned arm_power_problem;      /* what power_domain_on returned */
+
+#endif

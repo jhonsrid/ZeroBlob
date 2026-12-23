@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* What the screen says that it can show. */
+#ifndef EDID_H
+#define EDID_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "hdmi.h"
+
+#define EDID_BLOCK 128u
+
+/* Ask the screen for its description, over the HDMI cable: the first block, and the second if
+ * there is one. Returns how many it got. */
+unsigned edid_read(uint8_t edid[2 * EDID_BLOCK]);
+
+/* The mode it prefers, if we can make it; or else the biggest that it lists and we can. */
+const struct video_mode *edid_choose(const uint8_t *edid, unsigned blocks);
+
+#endif
