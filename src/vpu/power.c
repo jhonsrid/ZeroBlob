@@ -69,7 +69,12 @@ static bool peripherals_ok;
 
 unsigned peripherals_power_on(void)
 {
-    unsigned problem = power_domain_on(PM_IMAGE, IMAGE_PERIPHERALS_RUN);
+    static bool done;
+    static unsigned problem;
+    if (done)
+        return problem;
+    done = true;
+    problem = power_domain_on(PM_IMAGE, IMAGE_PERIPHERALS_RUN);
     peripherals_ok = !problem;
     set(PM_USB, USB_ON);
     wait_us(600);

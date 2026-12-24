@@ -6,11 +6,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The rest is ours: 3.75 MB for the framebuffer, enough for the two pages of 1280x720 that are the
- * most RPIZeroMonitor asks for (3.52 MB), and 256 KB for this firmware. The OS maps whole MBs. */
-#define ARM_RAM_SIZE    (508u << 20)
+/* Without a config.txt. The rest is ours: 3.75 MB for the framebuffer, enough for the two pages of
+ * 1280x720 that are the most RPIZeroMonitor asks for (3.52 MB), and 256 KB for this firmware. The OS
+ * maps whole MBs. See boot.arm_size and boot.gpu_start for what it really is. */
+#define ARM_RAM_DEFAULT (508u << 20)
 #define ARM_HZ          700000000u
-#define KERNEL_ADDRESS  0x8000u
+#define KERNEL_ADDRESS  0x8000u             /* unless config.txt says otherwise */
 
 /* RAM as the ARM sees it: through the L2 cache, which it shares with the GPU's DMA. The OS
  * counts on this: it adds this to addresses that it gives to the GPU or DMA. */
@@ -28,7 +29,7 @@ enum arm_result {
     ARM_NO_KERNEL = 5,          /* it works, but the OS didn't turn on the LED */
     ARM_NO_REQUEST = 6,         /* the OS did, but its first request never came */
 };
-/* The kernel is already in RAM. */
+/* What to run is in `boot`, and already in RAM. */
 enum arm_result arm_start(void);
 /* Run it at half speed, or full speed again. It carries on running meanwhile. */
 void arm_slow(bool slow);

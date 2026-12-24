@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Included before everything: src/vpu/libc.c's functions, under names of their own, so that they can
+ * be used on a computer that has the real ones. */
+#define memmove fw_memmove
+#define memcmp fw_memcmp
+#define memchr fw_memchr
+#define malloc fw_malloc
+#define calloc fw_calloc
+#define realloc fw_realloc
+#define free fw_free
+#define strnlen fw_strnlen
+#define strlen fw_strlen
+#define strncmp fw_strncmp
+#define strcmp fw_strcmp
+#define strcpy fw_strcpy
+#define strncpy fw_strncpy
+#define strchr fw_strchr
+#define strrchr fw_strrchr
+#define strstr fw_strstr
+#define strcspn fw_strcspn
+#define strtoull fw_strtoull
+#define strtoul fw_strtoul
+#define strtol fw_strtol
+#define vsnprintf fw_vsnprintf
+#define snprintf fw_snprintf
+#define sprintf fw_sprintf
+#define fmemopen fw_fmemopen
+#define fread fw_fread
+#define fseek fw_fseek
+#define ftell fw_ftell
+#define fclose fw_fclose
+#define fopen fw_fopen
+#define fwrite fw_fwrite
+#define fprintf fw_fprintf
+#define vfprintf fw_vfprintf

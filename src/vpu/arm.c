@@ -4,7 +4,9 @@
  * Copyright (C) 2016-2017 Authors of rpi-open-firmware) and lk-overlay (platform/bcm28xx/arm).
  */
 #include "arm.h"
+#include "boot.h"
 #include "cache.h"
+#include "chip.h"
 #include "hw.h"
 #include "led.h"
 #include "power.h"
@@ -54,26 +56,47 @@
 #define PERIPHERALS     0x7E000000u
 #define PERIPHERALS_AT  0x20                /* the ARM's 0x20000000 */
 
-/* In RAM, under the kernel. */
+/* In the first page of RAM. */
+#define PAGE            4096u
 #define TAGS            0x100u
 #define MARKER          0x200u
 #define ARM_WORKS       0x41524D21u
+/* Broadcom's "ARM stub" has places for us to fill in. */
+#define STUB_MAGIC_AT   0xF0u
+#define STUB_MAGIC      0x5AFE570Bu
+#define STUB_TAGS_AT    0xF8u
+#define STUB_KERNEL_AT  0xFCu
+/* And in the last page of the ARM's: where it waits to go to the kernel, and the tags if there's a
+ * stub where they usually are. */
+#define LAST_PAGE       (boot.arm_size - PAGE)
+#define WAIT_GO         7u                  /* words */
+#define WAIT_TAGS       10u
+#define WAIT_WHERE      11u
+#define LAST_PAGE_TAGS  0x400u
+#define MACHINE         0xC42u              /* BCM2708 */
 
 uint32_t arm_ram = ARM_RAM;
+
+#ifndef RAM_POINTER                         /* tests/test_arm.c has its own */
+#define RAM_POINTER(view, address) ((volatile uint32_t *)((view) | (address)))
+#endif
+void *arm_memory(uint32_t address) { return (void *)RAM_POINTER(RAM_UNCACHED, address); }
+void *boot_work_memory(uint32_t address) { return (void *)RAM_POINTER(ARM_RAM, address); }
 
 static uint32_t value(uint32_t reg) { return reg_read(reg) & 0xFFFFFF; }
 static void set(uint32_t reg, uint32_t v) { reg_write(reg, PASSWORD | v); }
 
 /* What the ARM runs first, at 0: it leaves two markers, for us to see that it works, times itself
- * against the system timer, passes on the machine type (BCM2708) and the tags' address, as Broadcom's firmware does, and goes to the
- * kernel. */
+ * against the system timer, and goes to the last page. There it waits, out of the way, while we put
+ * back whatever belongs at 0. Then it passes on the machine type and the tags' address, as Broadcom's
+ * firmware does, and goes to the kernel. */
 static void write_start_code(void)
 {
     static const uint32_t code[] = {
-        0xE59F3054,                         /* ldr r3, marker */
-        0xE59F0054,                         /* ldr r0, word */
+        0xE59F304C,                         /* ldr r3, marker */
+        0xE59F004C,                         /* ldr r0, word */
         0xE5830000,                         /* str r0, [r3]          the ARM works */
-        0xE59F4050,                         /* ldr r4, timer */
+        0xE59F4048,                         /* ldr r4, timer */
         0xE5945000,                         /* ldr r5, [r4]          (a peripheral) */
         0xE5830004,                         /* str r0, [r3, #4]      so do the peripherals */
         0xE3A06005,                         /* mov r6, #5 */
@@ -90,23 +113,95 @@ static void write_start_code(void)
         0xE583800C,                         /* str r8, [r3, #12]     cycles */
         0xE3A00000,                         /* mov r0, #0 */
         0xEE0F0F1C,                         /* mcr p15, 0, r0, c15, c12, 0 */
-        0xE59F1010,                         /* ldr r1, machine */
-        0xE59F2010,                         /* ldr r2, tags */
-        0xE59FF010,                         /* ldr pc, kernel */
-        MARKER, ARM_WORKS, 0x20003004, 0xC42, TAGS, KERNEL_ADDRESS,
+        0xE59FF008,                         /* ldr pc, last page */
+        MARKER, ARM_WORKS, 0x20003004,
     };
-    static const uint32_t tags[] = {
-        2, 0x54410001,                      /* the start */
-        4, 0x54410002, ARM_RAM_SIZE, 0,     /* memory */
-        0, 0,
+    static const uint32_t wait[] = {
+        0xE59F3014,                         /* ldr r3, go */
+        0xE3530000,                         /* cmp r3, #0 */
+        0x0AFFFFFC,                         /* beq .-8 */
+        0xE59F000C,                         /* ldr r0, zero */
+        0xE59F100C,                         /* ldr r1, machine */
+        0xE59F200C,                         /* ldr r2, tags */
+        0xE59FF00C,                         /* ldr pc, where */
+        0, 0, MACHINE, 0, 0,                /* from WAIT_GO */
     };
-    volatile uint32_t *ram = (volatile uint32_t *)RAM_UNCACHED;
+    volatile uint32_t *ram = RAM_POINTER(RAM_UNCACHED, 0);
     for (unsigned i = 0; i < sizeof code / 4; i++)
         ram[i] = code[i];
-    for (unsigned i = 0; i < sizeof tags / 4; i++)
-        ram[TAGS / 4 + i] = tags[i];
+    ram[sizeof code / 4] = LAST_PAGE;
+    for (unsigned i = 0; i < sizeof wait / 4; i++)
+        ram[LAST_PAGE / 4 + i] = wait[i];
     for (unsigned i = 0; i < 4; i++)
         ram[MARKER / 4 + i] = 0;
+}
+
+/* The kernel or stub's part of the first page, which we use first. */
+static uint32_t first_page[PAGE / 4];
+static bool first_page_used;
+
+static void keep_first_page(void)
+{
+    first_page_used = boot.stub || boot.kernel < PAGE;
+    for (uint32_t i = 0; i < PAGE / 4 && first_page_used; i++)
+        first_page[i] = *RAM_POINTER(RAM_UNCACHED, i * 4);
+}
+
+static void write_tags(volatile uint32_t *to)
+{
+    const uint32_t start[] = {
+        2, 0x54410001,
+        4, 0x54410002, boot.arm_size, 0,                    /* memory */
+        4, 0x54410006, chip_serial(), 0,
+        3, 0x54410007, chip_revision(),
+    };
+    for (unsigned i = 0; i < sizeof start / 4; i++)
+        *to++ = start[i];
+    if (boot.initrd_size) {
+        *to++ = 4;
+        *to++ = 0x54420005;
+        *to++ = boot.initrd;
+        *to++ = boot.initrd_size;
+    }
+    if (boot.command_line[0]) {
+        uint32_t length = 1;
+        while (boot.command_line[length - 1])
+            length++;
+        uint32_t words = (length + 3) / 4;
+        *to++ = 2 + words;
+        *to++ = 0x54410009;
+        for (uint32_t i = 0; i < words; i++) {
+            uint32_t w = 0;
+            for (uint32_t j = 0; j < 4 && i * 4 + j < length; j++)
+                w |= (uint32_t)(uint8_t)boot.command_line[i * 4 + j] << j * 8;
+            *to++ = w;
+        }
+    }
+    *to++ = 0;
+    *to++ = 0;
+}
+
+/* It's waiting in the last page: put everything in place, and let it go. This is all through its
+ * own view of RAM. */
+static void go_to_kernel(void)
+{
+    volatile uint32_t *ram = RAM_POINTER(arm_ram, 0);
+    volatile uint32_t *last = ram + LAST_PAGE / 4;
+    for (uint32_t i = 0; i < PAGE / 4 && first_page_used; i++)
+        ram[i] = first_page[i];
+    uint32_t tags = boot.tree;
+    if (!tags && boot.tags) {
+        tags = boot.stub ? LAST_PAGE + LAST_PAGE_TAGS : TAGS;
+        write_tags(ram + tags / 4);
+    }
+    if (boot.stub && ram[STUB_MAGIC_AT / 4] == STUB_MAGIC) {
+        ram[STUB_TAGS_AT / 4] = tags;
+        ram[STUB_KERNEL_AT / 4] = boot.kernel;
+    }
+    last[WAIT_TAGS] = tags;
+    last[WAIT_WHERE] = boot.stub ? 0 : boot.kernel;
+    (void)last[WAIT_WHERE];                 /* they've been written before this is */
+    last[WAIT_GO] = 1;
 }
 
 static void map_memory(void)
@@ -214,7 +309,7 @@ static void open_bridge(void)
 /* Has the ARM left this marker? */
 static bool marked(uint32_t n)
 {
-    volatile uint32_t *m = (volatile uint32_t *)(arm_ram | (MARKER + n * 4));
+    volatile uint32_t *m = RAM_POINTER(arm_ram, MARKER + n * 4);
     uint32_t start = now_us();
     while (*m != ARM_WORKS)
         if (now_us() - start > 100000)
@@ -227,7 +322,7 @@ uint32_t arm_measured_hz;
 /* How fast it found that it runs. */
 static void read_speed(void)
 {
-    volatile uint32_t *m = (volatile uint32_t *)(arm_ram | MARKER);
+    volatile uint32_t *m = RAM_POINTER(arm_ram, MARKER);
     uint32_t start = now_us();
     while (!m[3])
         if (now_us() - start > 100000)
@@ -261,6 +356,7 @@ enum arm_result arm_start(void)
     reg_set(ARM_CONTROL1, C1_PERIPHERALS_ON);
     if (!start_clock())
         return ARM_NO_CLOCK;
+    keep_first_page();
     arm_power_problem = power_domain_on(PM_PROC, PM_ARM_RUN);
     if (!run()) {
         /* Again with its RAM uncached, as in lk-overlay, to find out if that's why. */
@@ -281,5 +377,6 @@ enum arm_result arm_start(void)
     if (!marked(1))
         return ARM_NO_PERIPHERALS;
     read_speed();
+    go_to_kernel();
     return ARM_OK;
 }

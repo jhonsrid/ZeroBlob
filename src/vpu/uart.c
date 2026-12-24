@@ -41,6 +41,9 @@ void uart_init(void)
     reg_write(GPFSEL1, (reg_read(GPFSEL1) & ~(7u << 12)) | 4u << 12);   /* GPIO 14: ALT0 */
 }
 
+static bool quiet;
+void uart_log(bool on) { quiet = !on; }
+
 static void put_char(char c)
 {
     if (c == '\n')
@@ -67,6 +70,8 @@ static void put_number(uint32_t v, unsigned base, unsigned width, char pad, bool
 
 void fw_log(const char *fmt, ...)
 {
+    if (quiet)
+        return;
     va_list ap;
     va_start(ap, fmt);
     for (; *fmt; fmt++) {

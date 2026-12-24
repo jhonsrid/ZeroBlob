@@ -5,22 +5,97 @@
  * the OS's, unless something fails.
  */
 #include "arm.h"
+#include "boot.h"
 #include "cache.h"
+#include "chip.h"
+#include "config.h"
 #include "cooling.h"
 #include "core.h"
+#include "edid.h"
 #include "fat.h"
+#include "gpio.h"
 #include "hw.h"
 #include "led.h"
 #include "mailbox.h"
 #include "power.h"
 #include "ramtest.h"
 #include "runtime.h"
+#include "scaler.h"
 #include "screen.h"
+#include "tree.h"
 #include "usb_phy.h"
 #include "sd.h"
 #include "sdram.h"
+#include "uart.h"
 
 #define MB          (1u << 20)
+#define PM_RSTS     0x7E100020
+#define DMA_ENABLE  0x7E007FF0
+
+/* The partition that a reboot asked for is in every other bit of the reset status. */
+static uint32_t wanted_partition(void)
+{
+    uint32_t rsts = reg_read(PM_RSTS), partition = 0;
+    for (uint32_t i = 0; i < 6; i++)
+        partition |= (rsts >> i * 2 & 1) << i;
+    return partition;
+}
+
+static const char *screen_name(void)
+{
+    static uint8_t edid[2 * EDID_BLOCK];
+    static char name[EDID_NAME];
+    if (!name[0] && !peripherals_power_on())
+        edid_name(edid, edid_read(edid), name);
+    return name;
+}
+
+static void configure(void)
+{
+    const struct config_board board = {
+        .serial = chip_serial(), .type = chip_revision() >> 4 & 0xFF,
+        .partition = wanted_partition(), .boot_partition = fat_partition(),
+        .customer_otp = chip_customer_otp, .pin = gpio_level, .screen_name = screen_name,
+        .file = boot_text_file,
+    };
+    boot_configure(&board);
+    if (!boot_has_config())
+        return;
+    const char *pins;
+    for (uint32_t at = 0; (pins = config_each("gpio", &at)); )
+        if (!gpio_option(pins))
+            fw_log("config: gpio=%s makes no sense\n", pins);
+    uart_log(config_number("uart_2ndstage", 0));
+    int32_t ms = (config_number("bootcode_delay", 0) + config_number("boot_delay", 0)) * 1000 +
+                 config_number("boot_delay_ms", 0);
+    for (; ms > 0; ms--)
+        wait_us(1000);
+}
+
+/* Our own serial output is over: leave the pins as the OS expects. */
+static void hand_over_uart(void)
+{
+    if (!boot_has_config())
+        return;
+    bool on = config_number("enable_uart", 1);
+    gpio_function(14, on ? GPIO_ALT0 : GPIO_INPUT);
+    gpio_function(15, on ? GPIO_ALT0 : GPIO_INPUT);
+    if (!on)
+        uart_log(false);
+}
+
+/* What Linux needs, besides what RPIZeroMonitor does: Broadcom's firmware leaves these on. */
+static void prepare_for_linux(void)
+{
+    struct surface s;
+    bool splash = !config_number("disable_splash", 0);
+    if (screen_for_linux(splash, &s) &&
+        tree_screen(boot.tree, s.address & (RAM_SIZE - 1), s.width, s.height, s.pitch))
+        fw_log("Linux has a framebuffer from the start, %ux%u\n", (unsigned)s.width, (unsigned)s.height);
+    if (!spare_pll_on())
+        fw_log("Linux will have to do without PLLA\n");
+    reg_write(DMA_ENABLE, 0x7FFF);
+}
 
 /* Does the ARM's view of the kernel, through the cache, match what was loaded? */
 static bool same_through_cache(uint32_t start, uint32_t end)
@@ -60,15 +135,14 @@ void stage_main(uint32_t version)
 
     if (!sd_init() || !fat_init())
         fail(FAIL_CARD);
+    configure();
     uint32_t start = now_us();
-    uint32_t size = fat_load("KERNEL  IMG", (uint32_t *)(RAM_UNCACHED | KERNEL_ADDRESS), 16 * MB);
-    if (!size)
+    if (!boot_load())
         fail(FAIL_KERNEL);
-    fw_log("Loaded kernel.img, %u bytes, in %u ms\n", (unsigned)size,
-           (unsigned)((now_us() - start) / 1000));
+    fw_log("Loaded everything in %u ms\n", (unsigned)((now_us() - start) / 1000));
     if (!cache_flush())
         fail(FAIL_CACHE);
-    if (!same_through_cache(KERNEL_ADDRESS, KERNEL_ADDRESS + size))
+    if (!same_through_cache(boot.kernel, boot.kernel + boot.kernel_size))
         fail_at(FAIL_RAM_TEST, 4, ramtest_first);
 
     /* The LED is off for this and on for the screen: if either hangs, it stays like that. */
@@ -77,7 +151,7 @@ void stage_main(uint32_t version)
     if (power)
         fail_at(FAIL_SCREEN, SCREEN_NO_POWER, power);
     led(true);
-    enum screen_problem screen = screen_on();
+    enum screen_problem screen = screen_on(!config_number("disable_splash", 0));
     led(false);
     if (screen)
         fail_at(FAIL_SCREEN, screen, 0);
@@ -92,10 +166,25 @@ void stage_main(uint32_t version)
     progress = 7;
 
     emmc_clock_on();                    /* the OS's SD controller */
+    if (boot.tree) {
+        prepare_for_linux();
+        /* Only now is it finished. */
+        if (!same_through_cache(boot.tree, boot.tree + boot.tree_size))
+            fail_at(FAIL_RAM_TEST, 4, ramtest_first);
+    }
+    hand_over_uart();
+    config_log_unused();
     enum arm_result arm = arm_start();
     if (arm != ARM_OK)
         fail_at(FAIL_ARM, arm, arm_power_problem);
-    if (!mailbox_serve(5000000)) {
+    if (boot.tree) {
+        /* The serial port is Linux's now. It takes its time, and if it stops before it asks for
+         * anything, this LED may be all there is to say so: on and off, twice a second. */
+        uart_log(false);
+        for (bool on = true; !mailbox_serve(250000); on = !on)
+            led(on);
+        led(false);
+    } else if (!mailbox_serve(5000000)) {
         fw_log("The ARM hasn't asked for anything\n");
         fail_at(FAIL_ARM, led_is_on() ? ARM_NO_REQUEST : ARM_NO_KERNEL, arm_power_problem);
     }

@@ -16,4 +16,9 @@ unsigned edid_read(uint8_t edid[2 * EDID_BLOCK]);
 /* The mode it prefers, if we can make it; or else the biggest that it lists and we can. */
 const struct video_mode *edid_choose(const uint8_t *edid, unsigned blocks);
 
+/* The screen's name, as config.txt's [EDID=...] has it: such as "DEL-DELL_U2422H". Empty if there's no
+ * screen or it doesn't say. */
+#define EDID_NAME 18u
+void edid_name(const uint8_t *edid, unsigned blocks, char name[EDID_NAME]);
+
 #endif

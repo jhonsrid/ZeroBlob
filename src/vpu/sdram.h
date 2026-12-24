@@ -15,6 +15,7 @@
 
 enum sdram_result { SDRAM_OK, SDRAM_NO_RESPONSE, SDRAM_UNKNOWN_CHIP };
 
+#define SDRAM_HZ        398400000u
 /* Start it, at 398 MHz. Must run from the L2 cache. */
 enum sdram_result sdram_init(void);
 

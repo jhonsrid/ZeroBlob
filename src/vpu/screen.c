@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "screen.h"
 #include "arm.h"
+#include "boot.h"
 #include "core.h"
 #include "edid.h"
 #include "hdmi.h"
@@ -10,8 +11,8 @@
 #include "sdram.h"
 
 /* The framebuffer has all of the GPU's memory but our own. */
-#define FB_ADDRESS      ARM_RAM_SIZE
-#define FB_SPACE        (RAM_SIZE - ARM_RAM_SIZE - STAGE2_SPACE)
+#define FB_ADDRESS      boot.gpu_start
+#define FB_SPACE        (RAM_SIZE - boot.gpu_start - STAGE2_SPACE)
 
 #define ORDER_RGB       1u
 
@@ -42,9 +43,12 @@ static struct surface surface(const struct layout *l)
     };
 }
 
-static volatile uint32_t *memory(void) { return (volatile uint32_t *)(arm_ram | FB_ADDRESS); }
+#ifndef RAM_POINTER                         /* tests/test_mailbox.c has its own */
+#define RAM_POINTER(view, address) ((volatile uint32_t *)((view) | (address)))
+#endif
+static volatile uint32_t *memory(void) { return RAM_POINTER(arm_ram, FB_ADDRESS); }
 
-static void draw_bars(const struct layout *l)
+static void draw_bars(const struct layout *l, bool black)
 {
     static const uint16_t colours[8] = {
         0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
@@ -54,17 +58,22 @@ static void draw_bars(const struct layout *l)
         for (uint32_t x = 0; x < l->width / 2; x++) {
             /* Within a white line at the very edge, to see if any is cut off. */
             bool edge = y < 2 || y >= l->height - 2 || x < 1 || x >= l->width / 2 - 1;
-            uint32_t c = edge ? 0xFFFF : colours[x * 16 / l->width];
+            uint32_t c = black ? 0 : edge ? 0xFFFF : colours[x * 16 / l->width];
             row[x] = c << 16 | c;
         }
     }
 }
 
-enum screen_problem screen_on(void)
+static uint8_t edid[2 * EDID_BLOCK];
+static unsigned edid_blocks;
+
+const uint8_t *screen_edid(uint32_t block) { return block < edid_blocks ? edid + block * EDID_BLOCK : 0; }
+
+enum screen_problem screen_on(bool splash)
 {
-    static uint8_t edid[2 * EDID_BLOCK];
     progress = 10;
-    mode = edid_choose(edid, edid_read(edid));
+    edid_blocks = edid_read(edid);
+    mode = edid_choose(edid, edid_blocks);
     if (!mode)
         mode = video_mode_find(1080);
     fw_log("screen: %s, %ux%u, %u kHz\n", mode->name, mode->width, mode->height,
@@ -77,7 +86,7 @@ enum screen_problem screen_on(void)
     const uint32_t w = clamp(1280, 0, mode->width), h = clamp(720, 0, mode->height);
     const struct layout bars = { w, h, w, h, 0, 0 };
     progress = 2;
-    draw_bars(&bars);
+    draw_bars(&bars, !splash);
     progress = 3;
     scaler_init();
     progress = 4;
@@ -119,6 +128,23 @@ static bool allocate(void)
     return allocated = true;
 }
 
+bool screen_for_linux(bool splash, struct surface *s)
+{
+    uint32_t w = mode->width, h = mode->height;
+    wanted = (struct layout){ w, h, w, h, 0, 0 };
+    if (h > FB_SPACE / pitch(&wanted)) {        /* there's always room for this */
+        w = clamp(1280, 0, w);
+        h = clamp(720, 0, h);
+        wanted = (struct layout){ w, h, w, h, 0, 0 };
+    }
+    if (!allocate())
+        return false;
+    if (splash)
+        draw_bars(&given, false);
+    *s = surface(&given);
+    return true;
+}
+
 static void move(uint32_t x, uint32_t y)
 {
     wanted.x = x;
@@ -143,7 +169,11 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
     uint32_t what = tag & 0xFFFF7FFF;       /* without "set" */
     bool pair = what == 0x00040001 || what == 0x00040003 || what == 0x00040004 ||
                 what == 0x00040009;
-    if (!mode || words < (pair ? 2 : 1))
+    if (!mode)
+        return -1;
+    if (tag == 0x00048001)                  /* free it: the next allocation can still have it all */
+        return 0;
+    if (words < (pair ? 2 : 1))
         return -1;
     switch (tag) {
     case 0x00048003:                        /* set the size that shows */
@@ -177,6 +207,40 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
     case 0x00040006:
         v[0] = ORDER_RGB;
         return 4;
+    case 0x00040007:                        /* alpha: Linux doesn't use it, and nor do we */
+    case 0x00048007:
+        v[0] = 0;
+        return 4;
+    case 0x0004000A:                        /* overscan: none */
+    case 0x0004800A:
+        if (words < 4)
+            return -1;
+        v[0] = v[1] = v[2] = v[3] = 0;
+        return 16;
+    case 0x00040002:                        /* blank the screen: not yet */
+    case 0x00048002:
+        v[0] = 0;
+        return 4;
+    case 0x00040013:                        /* how many screens; which one the rest is about */
+        v[0] = 1;
+        return 4;
+    case 0x00048013:
+        v[0] = 0;
+        return 4;
+    case 0x00040016:                        /* which kind it is: HDMI */
+        v[0] = 2;
+        return 4;
+    case 0x00040014:                        /* everything about it at once, after its number */
+        if (words < 10)
+            return -1;
+        v[1] = v[5] = wanted.width;
+        v[2] = v[6] = wanted.height;
+        v[3] = 16;
+        v[4] = pitch(&wanted);
+        v[7] = v[8] = 0;
+        v[9] = arm_ram | FB_ADDRESS;
+        return 40;
+    case 0x00048008:                        /* the pitch is ours to choose */
     case 0x00040008:
         v[0] = pitch(&wanted);
         return 4;

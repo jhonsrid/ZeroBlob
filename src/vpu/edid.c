@@ -93,6 +93,28 @@ unsigned edid_read(uint8_t edid[2 * EDID_BLOCK])
     return blocks;
 }
 
+void edid_name(const uint8_t *e, unsigned blocks, char name[EDID_NAME])
+{
+    uint32_t n = 0, maker = blocks ? (uint32_t)e[8] << 8 | e[9] : 0;
+    for (int shift = 10; blocks && shift >= 0; shift -= 5)
+        name[n++] = (char)('A' - 1 + (maker >> shift & 0x1F));
+    for (unsigned at = 54; blocks && at <= 108; at += 18) {
+        const uint8_t *d = e + at;
+        if (d[0] || d[1] || d[3] != 0xFC)       /* only the one with its name */
+            continue;
+        name[n++] = '-';
+        uint32_t end = n;
+        for (int i = 5; i < 18 && d[i] != '\n'; i++) {
+            name[n++] = d[i] == ' ' ? '_' : (char)d[i];
+            if (d[i] != ' ')
+                end = n;
+        }
+        n = end;                                /* without spaces after it */
+        break;
+    }
+    name[n] = 0;
+}
+
 /* --- choosing --- */
 
 static bool usable(const struct video_mode *m)

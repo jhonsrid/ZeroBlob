@@ -15,6 +15,7 @@ void hdmi_power_off(void);
  * least 1% faster than the pixel clock. RPIZeroMonitor's sound works out its rate from this,
  * and expects PLLD (or the crystal) as the source. */
 #define HSM_KHZ 163683u
+#define HSM_HZ 163682864u       /* 500 MHz / 3.0547 */
 bool hsm_on(void);
 bool hsm_running(void);
 bool hdmi_powered(void);

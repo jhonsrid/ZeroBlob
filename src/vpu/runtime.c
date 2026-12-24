@@ -21,7 +21,11 @@ void *memset(void *to, int c, unsigned long n)
 void *memcpy(void *restrict to, const void *restrict from, unsigned long n)
 {
     volatile uint8_t *t = to;
-    for (const uint8_t *f = from; n--; )
+    const uint8_t *f = from;
+    if (!(((uintptr_t)t | (uintptr_t)f) & 3))
+        for (; n >= 4; n -= 4, t += 4, f += 4)
+            *(volatile uint32_t *)t = *(const uint32_t *)f;
+    while (n--)
         *t++ = *f++;
     return to;
 }

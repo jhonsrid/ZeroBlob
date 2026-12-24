@@ -10,6 +10,6 @@
 
 /* False, after logging why, if there's no card or it doesn't start. */
 bool sd_init(void);
-bool sd_read(uint32_t block, uint32_t to[SD_BLOCK / 4]);
+bool sd_read(uint32_t block, uint32_t count, uint32_t *to);
 
 #endif

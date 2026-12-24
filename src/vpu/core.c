@@ -36,6 +36,18 @@
 #define CM_LOCK         0x7E101114
 #define   LOCK_PLLC         (1u << 10)
 #define   LOCK_PLLD         (1u << 11)
+#define   LOCK_PLLA         (1u << 8)
+#define CM_PLLA         0x7E101104
+#define   PLLA_HOLDDSI0     (1u << 1)
+#define   PLLA_HOLDCCP2     (1u << 3)
+#define   PLLA_LOADCORE     (1u << 4)
+#define   PLLA_HOLDCORE     (1u << 5)
+#define   PLLA_HOLDPER      (1u << 7)
+#define A2W_PLLA_DIG0   0x7E102000
+#define A2W_PLLA_ANA0   0x7E102010
+#define A2W_PLLA_CTRL   0x7E102100
+#define A2W_PLLA_FRAC   0x7E102200
+#define A2W_PLLA_CORE   0x7E102400
 #define A2W_PLLC_DIG0   0x7E102020
 #define A2W_PLLC_ANA0   0x7E102030
 #define A2W_PLLC_CTRL   0x7E102120
@@ -51,6 +63,7 @@
 #define A2W_XOSC_CTRL   0x7E102190
 #define   XOSC_PLLC         (1u << 0)
 #define   XOSC_PLLD         (1u << 5)
+#define   XOSC_PLLA         (1u << 6)
 
 static void set(uint32_t reg, uint32_t v) { reg_write(reg, PASSWORD | v); }
 
@@ -149,5 +162,20 @@ bool peripheral_pll_on(void)
     set(CM_PLLD, hold | PLLD_HOLDPER | PLLD_LOADPER);
     set(CM_PLLD, hold | PLLD_HOLDPER);
     set(CM_PLLD, hold);
+    return true;
+}
+
+bool spare_pll_on(void)
+{
+    const uint32_t others = PLL_DIGRST | PLLA_HOLDPER | PLLA_HOLDCCP2 | PLLA_HOLDDSI0;
+    static const struct pll plla = {
+        "PLLA", CM_PLLA, A2W_PLLA_DIG0, A2W_PLLA_ANA0, A2W_PLLA_CTRL, A2W_PLLA_FRAC,
+        XOSC_PLLA, LOCK_PLLA, PLLA_HOLDPER | PLLA_HOLDCORE | PLLA_HOLDCCP2 | PLLA_HOLDDSI0,
+    };
+    if (!pll_start(&plla))
+        return false;
+    set(A2W_PLLA_CORE, 4);
+    set(CM_PLLA, others | PLLA_HOLDCORE | PLLA_LOADCORE);
+    set(CM_PLLA, others | PLLA_HOLDCORE);
     return true;
 }

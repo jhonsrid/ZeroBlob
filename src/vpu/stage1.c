@@ -13,6 +13,24 @@
 
 #define PM_RSTS     0x7E100020
 
+#define   PARTITION         0x555u          /* every other bit; 63 is "stay off" */
+#define GPLEV0      0x7E200034
+
+/* Linux turns the Pi off by restarting it with that. Nothing is running yet but this and a little of
+ * the chip. As with Broadcom's firmware, connecting GPIO 3 to ground starts it again. */
+static void stay_off(void)
+{
+    uint32_t status = reg_read(PM_RSTS) & 0xFFFFFF;
+    if ((status & PARTITION) != PARTITION)
+        return;
+    fw_log("Off, until GPIO 3 is low\n");
+    led(false);
+    while (reg_read(GPLEV0) & 1u << 3)
+        wait_us(10000);
+    reg_write(PM_RSTS, 0x5A000000 | (status & ~PARTITION));
+    led(true);
+}
+
 static void next(void)
 {
     extern const uint32_t stage2_start[], stage2_end[];         /* stage2_image.S */
@@ -35,6 +53,7 @@ void stage_main(uint32_t version)
     uart_init();
     fw_log("\n\nRPIZeroFirmware: processor %08x, reset status %08x\n", (unsigned)version,
            (unsigned)reg_read(PM_RSTS));
+    stay_off();
     if (!core_fast())
         fail(FAIL_CLOCK);
     enum sdram_result r = sdram_init();

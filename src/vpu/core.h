@@ -13,6 +13,8 @@ void timer_init(void);
 bool core_fast(void);
 /* PLLD, with its "peripheral" output at 500 MHz: HDMI's clock is made from that. */
 bool peripheral_pll_on(void);
+/* PLLA, which nothing here uses. But Linux turns on every PLL that the chip has, and waits for it. */
+bool spare_pll_on(void);
 /* The clock for the OS's SD controller. */
 #define EMMC_HZ     100000000u
 bool emmc_clock_on(void);       /* after peripheral_pll_on, which it runs from */

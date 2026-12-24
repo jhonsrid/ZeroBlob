@@ -3,6 +3,7 @@
 #ifndef SCREEN_H
 #define SCREEN_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Turn HDMI on, in the mode that suits the screen (1080p if it doesn't say), with coloured bars until there's a framebuffer. Returns 0, or what's
@@ -13,7 +14,13 @@ enum screen_problem {
     SCREEN_NO_POWER = 4,        /* what peripherals_power_on turns on */
     SCREEN_NO_FRAMES = 3,       /* it said that it did, but far too few frames are being sent */
 };
-enum screen_problem screen_on(void);
+enum screen_problem screen_on(bool splash);
+
+/* Give Linux a framebuffer from the start, as big as the screen if there's room. After screen_on. */
+struct surface;
+bool screen_for_linux(bool splash, struct surface *s);
+/* A block of what the screen says about itself, or 0. */
+const uint8_t *screen_edid(uint32_t block);
 
 uint32_t screen_pixel_hz(void);
 
