@@ -17,4 +17,10 @@ unsigned power_domain_on(uint32_t reg, uint32_t running);
 unsigned peripherals_power_on(void);
 bool peripherals_powered(void);
 
+/* The 3D core, at 250 to 300 MHz: it shares the core's PLL. Turning it off resets it, which Linux relies on if it gets stuck,
+ * but leaves its supply on. False if it didn't respond: using its registers would then hang. */
+bool v3d_power(bool on);
+bool v3d_powered(void);
+uint32_t v3d_hz(void);
+
 #endif

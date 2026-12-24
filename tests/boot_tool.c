@@ -107,7 +107,7 @@ int main(int argc, char **argv)
                (unsigned long long)hash(boot.initrd, boot.initrd_size));
         printf("tree %08x %u\n", boot.tree, boot.tree_size);
         if (boot.tree)
-            printf("screen %d\n", tree_screen(boot.tree, 0x1F000000, 1920, 1080, 3840));
+            printf("screen %d\n", tree_screen(boot.tree, 0x1F000000, 1920, 1080, 7680, 32));
         if (argc > 2) {
             FILE *f = fopen(argv[2], "wb");
             if (!f || fwrite(ram + boot.tree, 1, boot.tree_size, f) != boot.tree_size || fclose(f))

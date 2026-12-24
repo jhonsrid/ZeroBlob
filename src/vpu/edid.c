@@ -77,7 +77,7 @@ static bool has_header(const uint8_t *e)
 
 unsigned edid_read(uint8_t edid[2 * EDID_BLOCK])
 {
-    const uint32_t divider = CORE_HZ / I2C_HZ;
+    const uint32_t divider = core_hz / I2C_HZ;
     reg_write(BSC_CONTROL, 0);
     reg_write(BSC_DIVIDER, divider);
     reg_write(BSC_DELAY, (divider / 16) << 16 | divider / 4);

@@ -35,4 +35,9 @@ void hdmi_off(enum hdmi_depth depth);
  * from power on, with HDMI_POWER). False if something didn't respond, after logging what. */
 bool hdmi_on(enum hdmi_depth depth, const struct video_mode *mode, const struct surface *s);
 
+/* Black, with everything still running; or the picture again. */
+void hdmi_blank(bool blank);
+/* Set how hard the PHY drives the cable. Linux leaves this to us. */
+void hdmi_phy_drive(void);
+
 #endif

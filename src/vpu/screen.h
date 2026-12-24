@@ -16,13 +16,18 @@ enum screen_problem {
 };
 enum screen_problem screen_on(bool splash);
 
-/* Give Linux a framebuffer from the start, as big as the screen if there's room. After screen_on. */
+/* Give Linux a framebuffer from the start, as big as the screen and with this many bits to a pixel if
+ * there's room. After screen_on. */
 struct surface;
-bool screen_for_linux(bool splash, struct surface *s);
+bool screen_for_linux(bool splash, uint32_t depth, struct surface *s);
 /* A block of what the screen says about itself, or 0. */
 const uint8_t *screen_edid(uint32_t block);
 
+/* The display is Linux's from now on: stop the picture, and never touch it again but for the clock. */
+void screen_release(void);
 uint32_t screen_pixel_hz(void);
+/* Only after screen_release. If it's impossible, nothing changes. */
+void screen_set_pixel_hz(uint32_t hz);
 
 /* Answer a mailbox tag about the framebuffer: its length in bytes, or -1 if it isn't one. */
 int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words);

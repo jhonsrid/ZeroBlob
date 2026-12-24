@@ -2,6 +2,7 @@
 #include "screen.h"
 #include "arm.h"
 #include "boot.h"
+#include "clocks.h"
 #include "core.h"
 #include "edid.h"
 #include "hdmi.h"
@@ -14,19 +15,23 @@
 #define FB_ADDRESS      boot.gpu_start
 #define FB_SPACE        (RAM_SIZE - boot.gpu_start - STAGE2_SPACE)
 
+/* What Broadcom's firmware calls them: from the top bit of RGB565, and the first byte of the other. */
 #define ORDER_RGB       1u
+#define ORDER_BGR       0u
 
 /* What the OS has asked for, and what it was last given. */
 struct layout {
     uint32_t width, height;             /* stretched to fill the screen */
     uint32_t whole_width, whole_height; /* in memory, of which that much shows */
     uint32_t x, y;                      /* from here */
+    uint32_t depth;                     /* 16 or 32 bits to a pixel */
 };
 static struct layout wanted, given;
-static bool allocated;
+static bool allocated, blank, released;
+static uint32_t pixel_hz;
 static const struct video_mode *mode;
 
-static uint32_t pitch(const struct layout *l) { return (l->whole_width * 2 + 31) & ~31u; }
+static uint32_t pitch(const struct layout *l) { return (l->whole_width * (l->depth / 8) + 31) & ~31u; }
 
 static uint32_t clamp(uint32_t v, uint32_t low, uint32_t high)
 {
@@ -38,8 +43,8 @@ static struct surface surface(const struct layout *l)
     /* The scaler has to use the same view of it as the ARM: the L2 cache raises an exception if
      * it holds something under one address and it's then used through another. */
     return (struct surface){
-        .address = (arm_ram | FB_ADDRESS) + l->y * pitch(l) + l->x * 2,
-        .width = l->width, .height = l->height, .pitch = pitch(l),
+        .address = (arm_ram | FB_ADDRESS) + l->y * pitch(l) + l->x * (l->depth / 8),
+        .width = l->width, .height = l->height, .pitch = pitch(l), .depth = l->depth,
     };
 }
 
@@ -50,16 +55,21 @@ static volatile uint32_t *memory(void) { return RAM_POINTER(arm_ram, FB_ADDRESS)
 
 static void draw_bars(const struct layout *l, bool black)
 {
-    static const uint16_t colours[8] = {
-        0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
+    static const uint32_t colours[8] = {
+        0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0x000000,
     };
+    const uint32_t words = l->depth == 32 ? l->width : l->width / 2, edge_words = l->depth == 32 ? 2 : 1;
     for (uint32_t y = 0; y < l->height; y++) {
         volatile uint32_t *row = memory() + y * pitch(l) / 4;
-        for (uint32_t x = 0; x < l->width / 2; x++) {
+        for (uint32_t x = 0; x < words; x++) {
             /* Within a white line at the very edge, to see if any is cut off. */
-            bool edge = y < 2 || y >= l->height - 2 || x < 1 || x >= l->width / 2 - 1;
-            uint32_t c = black ? 0 : edge ? 0xFFFF : colours[x * 16 / l->width];
-            row[x] = c << 16 | c;
+            bool edge = y < 2 || y >= l->height - 2 || x < edge_words || x >= words - edge_words;
+            uint32_t c = black ? 0 : edge ? 0xFFFFFF : colours[x * 8 / words];
+            if (l->depth == 16) {           /* each part is all or nothing */
+                c = (c & 0xF80000) >> 8 | (c & 0xFC00) >> 5 | (c & 0xF8) >> 3;
+                c |= c << 16;
+            }
+            row[x] = c;
         }
     }
 }
@@ -78,13 +88,14 @@ enum screen_problem screen_on(bool splash)
         mode = video_mode_find(1080);
     fw_log("screen: %s, %ux%u, %u kHz\n", mode->name, mode->width, mode->height,
            (unsigned)mode->pixel_khz);
-    wanted = (struct layout){ mode->width, mode->height, mode->width, mode->height, 0, 0 };
+    wanted = (struct layout){ mode->width, mode->height, mode->width, mode->height, 0, 0, 16 };
+    pixel_hz = mode->pixel_khz * 1000;
     progress = 1;
     if (!peripheral_pll_on())
         return SCREEN_NO_PLL;
 
     const uint32_t w = clamp(1280, 0, mode->width), h = clamp(720, 0, mode->height);
-    const struct layout bars = { w, h, w, h, 0, 0 };
+    const struct layout bars = { w, h, w, h, 0, 0, 16 };
     progress = 2;
     draw_bars(&bars, !splash);
     progress = 3;
@@ -105,10 +116,30 @@ enum screen_problem screen_on(bool splash)
     return 0;
 }
 
-uint32_t screen_pixel_hz(void) { return mode ? mode->pixel_khz * 1000 : 0; }
+uint32_t screen_pixel_hz(void) { return pixel_hz; }
+
+void screen_set_pixel_hz(uint32_t hz)
+{
+    if (!released || !hz || hz > PIXEL_MAX_HZ || hz == pixel_hz)
+        return;
+    pixel_hz = pixel_clock_on(hz) ? hz : 0;
+    hdmi_phy_drive();
+}
+
+void screen_release(void)
+{
+    if (!mode || released)
+        return;
+    /* The clocks and power stay on: Linux expects that, and may look at the registers first. */
+    hdmi_off(HDMI_PICTURE);
+    released = true;
+    allocated = false;
+}
 
 static bool allocate(void)
 {
+    if (released)
+        return false;
     wanted.whole_width = clamp(wanted.whole_width, wanted.width, 4096);
     if (wanted.whole_height < wanted.height)
         wanted.whole_height = wanted.height;
@@ -128,14 +159,16 @@ static bool allocate(void)
     return allocated = true;
 }
 
-bool screen_for_linux(bool splash, struct surface *s)
+bool screen_for_linux(bool splash, uint32_t depth, struct surface *s)
 {
     uint32_t w = mode->width, h = mode->height;
-    wanted = (struct layout){ w, h, w, h, 0, 0 };
+    wanted = (struct layout){ w, h, w, h, 0, 0, depth };
+    if (h > FB_SPACE / pitch(&wanted))
+        wanted.depth = 16;
     if (h > FB_SPACE / pitch(&wanted)) {        /* there's always room for this */
         w = clamp(1280, 0, w);
         h = clamp(720, 0, h);
-        wanted = (struct layout){ w, h, w, h, 0, 0 };
+        wanted = (struct layout){ w, h, w, h, 0, 0, 16 };
     }
     if (!allocate())
         return false;
@@ -199,13 +232,15 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
         v[0] = allocated ? given.x : wanted.x;
         v[1] = allocated ? given.y : wanted.y;
         return 8;
-    case 0x00048005:                        /* bits per pixel: always 16 */
+    case 0x00048005:                        /* bits per pixel */
+        wanted.depth = v[0] == 32 ? 32 : 16;
+        /* fall through */
     case 0x00040005:
-        v[0] = 16;
+        v[0] = wanted.depth;
         return 4;
     case 0x00048006:
     case 0x00040006:
-        v[0] = ORDER_RGB;
+        v[0] = wanted.depth == 32 ? ORDER_BGR : ORDER_RGB;
         return 4;
     case 0x00040007:                        /* alpha: Linux doesn't use it, and nor do we */
     case 0x00048007:
@@ -217,9 +252,12 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
             return -1;
         v[0] = v[1] = v[2] = v[3] = 0;
         return 16;
-    case 0x00040002:                        /* blank the screen: not yet */
+    case 0x00040002:                        /* blank the screen, or not */
     case 0x00048002:
-        v[0] = 0;
+        blank = v[0] & 1;
+        if (!released)
+            hdmi_blank(blank);
+        v[0] = blank;
         return 4;
     case 0x00040013:                        /* how many screens; which one the rest is about */
         v[0] = 1;
@@ -235,7 +273,7 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
             return -1;
         v[1] = v[5] = wanted.width;
         v[2] = v[6] = wanted.height;
-        v[3] = 16;
+        v[3] = wanted.depth;
         v[4] = pitch(&wanted);
         v[7] = v[8] = 0;
         v[9] = arm_ram | FB_ADDRESS;

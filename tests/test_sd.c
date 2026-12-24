@@ -11,6 +11,8 @@
 #include "hw.h"
 #include "sd.h"
 
+uint32_t core_hz = 250000000;
+
 #define BLOCKS  2000u
 
 static bool verbose;

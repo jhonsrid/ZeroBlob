@@ -3,13 +3,13 @@
 #include "arm.h"
 #include "boot.h"
 #include "chip.h"
-#include "cooling.h"
 #include "clocks.h"
 #include "core.h"
 #include "hw.h"
 #include "power.h"
 #include "screen.h"
 #include "sdram.h"
+#include "speed.h"
 #include "temperature.h"
 #include "uart.h"
 
@@ -29,21 +29,23 @@
 #define UNKNOWN     (-1)        /* we don't have that tag, or its buffer is too small */
 #define NOT_NOW     (-2)        /* we do, but it didn't work */
 
-/* Clocks, by the numbers that the tags use. None of them can be changed, except that we slow the ARM
- * down when it's hot. */
+/* Clocks, by the numbers that the tags use. Only two can be changed: the ARM's; and the pixel clock, once
+ * the screen is Linux's. HDMI's own is always fast enough for any pixel
+ * clock that Linux asks for on this chip. */
 #define CLOCKS      15u
 #define CLOCK_ARM   3u
-static uint32_t clock_hz(uint32_t id, bool now)
+#define CLOCK_PIXEL 9u
+static uint32_t clock_hz(uint32_t id)
 {
     switch (id) {
     case 1: return EMMC_HZ;
     case 2: return UART_HZ;
-    case CLOCK_ARM: return now && arm_is_slow() ? ARM_HZ / 2 : ARM_HZ;
-    case 4:                                 /* the core, and what runs at the same speed: 3D, */
-    case 5:
+    case CLOCK_ARM: return arm_hz();
+    case 5: return v3d_hz();
+    case 4:                                 /* the core, and what we say runs at the same speed: */
     case 6:                                 /* H.264, */
     case 7:                                 /* the camera's processor, */
-    case 11: return CORE_HZ;                /* and HEVC, which isn't there; Broadcom's says the same */
+    case 11: return core_hz;                /* and HEVC, which isn't there; Broadcom's says the same */
     case 8: return SDRAM_HZ;
     case 9: return screen_pixel_hz();
     case 13: return HSM_HZ;                 /* HDMI's own */
@@ -53,14 +55,16 @@ static uint32_t clock_hz(uint32_t id, bool now)
     }
 }
 
-/* 1.2 V, for the core and the RAM: what they start at. We can't change them yet. */
-#define MICROVOLTS  1200000u
+/* Voltages by number: the core's, and three for the RAM, which we never change. */
+#define VOLTAGE_CORE    1u
+#define RAM_MICROVOLTS  1200000u
 
 /* Power that Linux asks for by the older numbers: the SD card and USB. */
 static bool device_on(uint32_t id) { return id == 0 || (id == 3 && peripherals_powered()); }
 
-/* And by the newer: remember what it asked for. What HDMI and USB need is on already. */
+/* And by the newer: remember what it asked for. What HDMI and USB need is on already, and stays on. */
 static uint32_t domains;
+#define DOMAIN_V3D  11u
 
 static int text(volatile uint32_t *v, uint32_t words, const char *from)
 {
@@ -86,7 +90,7 @@ static bool one_word(uint32_t tag, volatile uint32_t *v)
     case 0x00000002: v[0] = 1; return true;                 /* the usual kind, "start" */
     case 0x00010001: v[0] = 0; return true;                 /* the model: always 0 */
     case 0x00010002: v[0] = chip_revision(); return true;
-    case 0x00030046: v[0] = cooling_flags(); return true;   /* is it being slowed down? */
+    case 0x00030046: v[0] = speed_flags(); return true;   /* is it being slowed down? */
     case 0x00030064: v[0] = 0; return true;                 /* flags from a reboot */
     case 0x00060001: v[0] = 0x7FF5; return true;            /* the DMA channels that the ARM may use */
     default: return false;
@@ -128,26 +132,39 @@ static int two_words(uint32_t tag, volatile uint32_t *v)
         return 8;
     case 0x00030001:                        /* is this clock on? And turn it on or off */
     case 0x00038001:
-        v[1] = clock_hz(id, true) ? 1 : id && id <= CLOCKS ? 0 : 2;
+        v[1] = clock_hz(id) ? 1 : id && id <= CLOCKS ? 0 : 2;
         return 8;
+    case 0x00038002:                        /* change its rate: the answer is what it is now */
+        if (id == CLOCK_PIXEL)
+            screen_set_pixel_hz(v[1]);
+        if (id == CLOCK_ARM)
+            speed_request(v[1]);
+        /* fall through */
     case 0x00030002:                        /* its rate */
-    case 0x00038002:                        /* change it: the answer is what it is now */
-        v[1] = clock_hz(id, true);
+        v[1] = clock_hz(id);
         return 8;
     case 0x00030047:                        /* as measured */
-        v[1] = clock_hz(id, true);
+        v[1] = clock_hz(id);
         if (id == CLOCK_ARM && arm_measured_hz)
-            v[1] = arm_is_slow() ? arm_measured_hz / 2 : arm_measured_hz;
+            v[1] = (uint32_t)((uint64_t)arm_measured_hz * arm_hz() / ARM_START_HZ);
         return 8;
     case 0x00030004:                        /* the most it can be, and the least */
     case 0x00030007:
-        v[1] = clock_hz(id, false);
+    {
+        bool most = tag == 0x00030004;
+        v[1] = id == CLOCK_PIXEL ? (most ? PIXEL_MAX_HZ : 0) :
+               id == CLOCK_ARM ? (most ? speed_most() : speed_least()) : clock_hz(id);
         return 8;
-    case 0x00030003:                        /* a voltage; the most; the least; and change it */
-    case 0x00030005:
-    case 0x00030008:
+    }
+    case 0x00030003:                        /* a voltage; or change it, which only the speed does */
     case 0x00038003:
-        v[1] = MICROVOLTS;
+        v[1] = id == VOLTAGE_CORE ? voltage_now() : RAM_MICROVOLTS;
+        return 8;
+    case 0x00030005:                        /* the most it can be, and the least */
+        v[1] = id == VOLTAGE_CORE ? voltage_most() : RAM_MICROVOLTS;
+        return 8;
+    case 0x00030008:
+        v[1] = id == VOLTAGE_CORE ? voltage_least() : RAM_MICROVOLTS;
         return 8;
     case 0x00030006:                        /* the temperature */
     {
@@ -157,12 +174,14 @@ static int two_words(uint32_t tag, volatile uint32_t *v)
         v[1] = t;
         return 8;
     }
-    case 0x00030009:                        /* turbo */
-    case 0x00038009:
-        v[1] = 0;
+    case 0x00038009:                        /* turbo: as fast as it can, or not */
+        speed_request(v[1] ? speed_most() : speed_least());
+        /* fall through */
+    case 0x00030009:
+        v[1] = speed_is_turbo();
         return 8;
     case 0x0003000A:                        /* where we slow the ARM down */
-        v[1] = COOLING_HOT;
+        v[1] = speed_hot();
         return 8;
     case 0x0003000B:                        /* the system timer */
         v[0] = reg_read(0x7E003004);
@@ -172,6 +191,9 @@ static int two_words(uint32_t tag, volatile uint32_t *v)
         v[1] = id < 32 && domains >> id & 1;
         return 8;
     case 0x00038030:
+        /* Refuse it, so that Linux doesn't touch it. */
+        if (id == DOMAIN_V3D && !v3d_power(v[1] & 1))
+            return UNKNOWN;
         if (id < 32)
             domains = (domains & ~(1u << id)) | (v[1] & 1) << id;
         return 8;
@@ -217,8 +239,10 @@ static int answer(uint32_t tag, volatile uint32_t *v, uint32_t words)
         for (uint32_t i = 0; i < v[1]; i++)
             v[2 + i] = chip_customer_otp(v[0] + i);
         return (int)(8 + v[1] * 4);
-    case 0x00030048:                        /* Linux is about to reboot, */
-    case 0x00030066:                        /* or is done with our display. Neither needs anything */
+    case 0x00030066:                        /* Linux's own driver takes over the display */
+        screen_release();
+        return 0;
+    case 0x00030048:                        /* Linux is about to reboot: nothing to do */
         return 0;
     case 0x00050001:
         return text(v, words, boot.command_line);

@@ -23,6 +23,11 @@
 #define   DISPBKGND_FILL        (1u << 24)  /* black where there's no picture */
 #define HVS_DISPSTAT1       (HVS + 0x58)
 #define HVS_LISTS           (HVS + 0x2000)
+/* Whose turn it is to use memory: 4 bits for when the scaler is about to run out of finished lines (see
+ * scaler_init), and 4 for the rest of the time. It starts as 0, behind everything else; arm.c gives the
+ * ARM 5 to 10. From Broadcom's system_arbiter_ctrl.h. */
+#define SYSAC_HVSM_PRIORITY 0x7E009008
+#define   URGENT_FIRST          0xF0u
 
 /* Our places in the list memory (4096 words); Broadcom's firmware uses 0x664 and up. */
 #define LISTS_AT            0x040u      /* two, used in turn, LIST_SPACE apart */
@@ -37,6 +42,8 @@
 #define CTL0_SCALING(n)     ((uint32_t)(n) << 8 | (uint32_t)(n) << 5)   /* both channels */
 #define CTL0_UNITY          (1u << 4)
 #define CTL0_FORMAT_RGB565  4u
+#define CTL0_ORDER_ABGR     (3u << 13)
+#define CTL0_FORMAT_RGBA8888 7u
 #define POS2_ALPHA_FIXED    (1u << 30)
 #define PPF_AGC             (1u << 30)
 #define WRITTEN_BY_HVS      0xC0C0C0C0u
@@ -87,6 +94,7 @@ void scaler_init(void)
 {
     /* The values are those of Broadcom's firmware, without the interrupts. The bases share out
      * the memory for finished lines: 3 lines of 2048 or more each. */
+    reg_write(SYSAC_HVSM_PRIORITY, URGENT_FIRST);
     reg_write(HVS_DISPCTRL, 0);
     reg_write(HVS_DISPCTRL, 0x9A0C0000);        /* on; what's urgent; no DSI output */
     reg_write(HVS_DISPECTRL, 0x71BF0000);
@@ -129,10 +137,10 @@ static void write_list(const struct surface *s, uint32_t screen_width, uint32_t 
     uint32_t len = list_len;
     put(CTL0_END);
     reg_write(HVS_LISTS + list_at * 4,
-              CTL0_VALID | CTL0_SIZE(len) | CTL0_ORDER_XRGB | CTL0_EXPAND_ROUND |
+              CTL0_VALID | CTL0_SIZE(len) | CTL0_EXPAND_ROUND |
               CTL0_SCALING(scaling_code[across][down]) | (unity ? CTL0_UNITY : 0) |
-              CTL0_FORMAT_RGB565);
-
+              (s->depth == 32 ? CTL0_ORDER_ABGR | CTL0_FORMAT_RGBA8888
+                              : CTL0_ORDER_XRGB | CTL0_FORMAT_RGB565));
 }
 
 void scaler_change(const struct surface *s, uint32_t screen_width, uint32_t screen_height)

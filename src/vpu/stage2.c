@@ -9,7 +9,6 @@
 #include "cache.h"
 #include "chip.h"
 #include "config.h"
-#include "cooling.h"
 #include "core.h"
 #include "edid.h"
 #include "fat.h"
@@ -26,6 +25,7 @@
 #include "usb_phy.h"
 #include "sd.h"
 #include "sdram.h"
+#include "speed.h"
 #include "uart.h"
 
 #define MB          (1u << 20)
@@ -89,9 +89,10 @@ static void prepare_for_linux(void)
 {
     struct surface s;
     bool splash = !config_number("disable_splash", 0);
-    if (screen_for_linux(splash, &s) &&
-        tree_screen(boot.tree, s.address & (RAM_SIZE - 1), s.width, s.height, s.pitch))
-        fw_log("Linux has a framebuffer from the start, %ux%u\n", (unsigned)s.width, (unsigned)s.height);
+    if (screen_for_linux(splash, config_number("framebuffer_depth", 32) == 16 ? 16 : 32, &s) &&
+        tree_screen(boot.tree, s.address & (RAM_SIZE - 1), s.width, s.height, s.pitch, s.depth))
+        fw_log("Linux has a framebuffer from the start, %ux%u, %u bits\n", (unsigned)s.width,
+               (unsigned)s.height, (unsigned)s.depth);
     if (!spare_pll_on())
         fw_log("Linux will have to do without PLLA\n");
     reg_write(DMA_ENABLE, 0x7FFF);
@@ -145,6 +146,7 @@ void stage_main(uint32_t version)
     if (!same_through_cache(boot.kernel, boot.kernel + boot.kernel_size))
         fail_at(FAIL_RAM_TEST, 4, ramtest_first);
 
+    speed_init();
     /* The LED is off for this and on for the screen: if either hangs, it stays like that. */
     progress = 6;
     unsigned power = peripherals_power_on();
@@ -177,12 +179,15 @@ void stage_main(uint32_t version)
     enum arm_result arm = arm_start();
     if (arm != ARM_OK)
         fail_at(FAIL_ARM, arm, arm_power_problem);
+    speed_start();
     if (boot.tree) {
         /* The serial port is Linux's now. It takes its time, and if it stops before it asks for
          * anything, this LED may be all there is to say so: on and off, twice a second. */
         uart_log(false);
-        for (bool on = true; !mailbox_serve(250000); on = !on)
+        for (bool on = true; !mailbox_serve(250000); on = !on) {
             led(on);
+            speed_check();
+        }
         led(false);
     } else if (!mailbox_serve(5000000)) {
         fw_log("The ARM hasn't asked for anything\n");
@@ -191,6 +196,6 @@ void stage_main(uint32_t version)
     progress = 8;
     for (;;) {
         mailbox_serve(1000000);
-        cooling_check();
+        speed_check();
     }
 }

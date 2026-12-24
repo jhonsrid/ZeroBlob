@@ -44,9 +44,9 @@
 #define A2W_PLLH_PIX        0x7E102560
 #define   PLL_CHANNEL_DISABLE   (1u << 8)
 
-#define XOSC_KHZ            19200u
-#define VCO_MIN_KHZ         600000u
-#define VCO_MAX_KHZ         1750000u        /* above this it needs a prescaler, not done here */
+#define XOSC_HZ             19200000u
+#define VCO_MIN_HZ          600000000u
+#define VCO_MAX_HZ          1750000000u        /* above this it needs a prescaler, not done here */
 
 /* Read, change, and write back with the password (which reads as something else). */
 static void update(uint32_t reg, uint32_t clear, uint32_t set)
@@ -99,9 +99,12 @@ bool hsm_on(void)
 /* Bring the PLL's digital half out of reset, once the analogue half has locked. */
 static void pll_start_digital(void)
 {
-    uint32_t dig[4];
-    for (uint32_t i = 0; i < 4; i++)
+    /* As they were the first time: this leaves DIG3 changed. */
+    static uint32_t dig[4];
+    static bool known;
+    for (uint32_t i = 0; i < 4 && !known; i++)
         dig[i] = reg_read(A2W_PLLH_DIG0 + i * 4) & 0xFFFFFF;
+    known = true;
     fw_log("clocks: PLLH DIG was %06x %06x %06x %06x\n", (unsigned)dig[0], (unsigned)dig[1],
            (unsigned)dig[2], (unsigned)dig[3]);
 
@@ -116,18 +119,18 @@ static void pll_start_digital(void)
     reg_write(A2W_PLLH_DIG0, PASSWORD | dig[0]);
 }
 
-bool pixel_clock_on(uint32_t khz)
+bool pixel_clock_on(uint32_t hz)
 {
-    /* crystal * multiplier = VCO; VCO / divider / 10 = pixel clock */
-    uint32_t divider = 1;
-    while (khz * 10 * divider < VCO_MIN_KHZ)
-        divider++;
-    uint32_t vco = khz * 10 * divider;
-    if (vco > VCO_MAX_KHZ) {
-        fw_log("clocks: can't make a pixel clock of %u kHz\n", (unsigned)khz);
+    if (!hz || hz > VCO_MAX_HZ / 10) {
+        fw_log("clocks: can't make a pixel clock of %u Hz\n", (unsigned)hz);
         return false;
     }
-    uint32_t multiplier = (uint32_t)(((uint64_t)vco << 20) / XOSC_KHZ);     /* 20 fraction bits */
+    /* crystal * multiplier = VCO; VCO / divider / 10 = pixel clock */
+    uint32_t divider = 1;
+    while (hz * 10 * divider < VCO_MIN_HZ)
+        divider++;
+    uint32_t vco = hz * 10 * divider;
+    uint32_t multiplier = (uint32_t)(((uint64_t)vco << 20) / XOSC_HZ);     /* 20 fraction bits */
 
     pixel_clock_off();
     update(A2W_XOSC_CTRL, 0, XOSC_CTRL_PLLC);

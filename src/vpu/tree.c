@@ -299,6 +299,15 @@ static void describe_board(void)
     add_command_line(serial);
 }
 
+/* VCHIQ is how Linux talks to programs in Broadcom's firmware, for its sound, camera and codecs. We have
+ * none, so its driver would only fail. */
+static void turn_off_vchiq(void)
+{
+    int n = fdt_node_offset_by_compatible(tree->fdt, -1, "brcm,bcm2835-vchiq");
+    if (n >= 0 && fdt_setprop_string(tree->fdt, n, "status", "disabled"))
+        failed = true;
+}
+
 /* --- */
 
 uint32_t tree_build(const char *file, const char *overlays)
@@ -343,6 +352,7 @@ uint32_t tree_build(const char *file, const char *overlays)
 
     apply_options(overlays);
     describe_board();
+    turn_off_vchiq();
     if (failed) {
         fw_log("tree: there's no room for everything\n");
         return 0;
@@ -368,7 +378,8 @@ bool tree_initrd(uint32_t address, uint32_t start, uint32_t end)
            !fdt_setprop_u32(to, n, "linux,initrd-end", end);
 }
 
-bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t height, uint32_t pitch)
+bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t height, uint32_t pitch,
+                 uint32_t depth)
 {
     void *to = arm_memory(address);
     int n = fdt_path_offset(to, "/soc/fb");
@@ -391,7 +402,7 @@ bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t hei
     return n >= 0 && !fdt_setprop_string(to, n, "status", "okay") &&
            !fdt_setprop_u32(to, n, "stride", pitch) && !fdt_setprop_u32(to, n, "height", height) &&
            !fdt_setprop_u32(to, n, "width", width) && !fdt_setprop(to, n, "reg", where, sizeof where) &&
-           !fdt_setprop_string(to, n, "format", "r5g6b5") &&
+           !fdt_setprop_string(to, n, "format", depth == 32 ? "a8r8g8b8" : "r5g6b5") &&
            /* Last: without it, Linux ignores the rest. */
            !fdt_setprop_string(to, n, "compatible", "simple-framebuffer");
 }

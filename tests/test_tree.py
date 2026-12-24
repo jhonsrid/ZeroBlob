@@ -151,10 +151,11 @@ DIFFERENT = {
     "/chosen/rpi-serial64": "nor where this comes from",
     "/chosen/log": "for vclog, which reads Broadcom's own log",
 }
-# Ours has 16 bits to a pixel, and is somewhere else.
+VCHIQ = "/soc/mailbox@7e00b840/status"      # we don't have it, so it's off
+# Ours is somewhere else.
 FRAMEBUFFER = "/chosen/framebuffer@"
-OUR_FRAMEBUFFER = {"compatible": '"simple-framebuffer"', "format": '"r5g6b5"', "height": "<0x438>",
-                   "reg": "<0x1f000000 0x3f4800>", "status": '"okay"', "stride": "<0xf00>", "width": "<0x780>"}
+OUR_FRAMEBUFFER = {"compatible": '"simple-framebuffer"', "format": '"a8r8g8b8"', "height": "<0x438>",
+                   "reg": "<0x1f000000 0x7e9000>", "status": '"okay"', "stride": "<0x1e00>", "width": "<0x780>"}
 # The capture has these removed, or they depend on how much RAM the GPU has.
 BOARD = {"/serial-number", "/system/linux,serial", "/chosen/linux,initrd-start", "/chosen/linux,initrd-end",
          "/chosen/bootloader/partition", "/chosen/bootloader/rsts", "/axi/vc_mem/reg", "/chosen/bootargs"}
@@ -179,10 +180,11 @@ def real(tmp):
     dtb, said, log = build(card, config + "\n[all]\ngpu_mem=64\n", tmp, "real")
     got = properties(dtb)
     for name in sorted(want.keys() | got.keys()):
-        if name in DIFFERENT or name in BOARD or name.startswith(FRAMEBUFFER) or name == "/aliases/display0":
+        if name in DIFFERENT or name in BOARD or name == VCHIQ or name.startswith(FRAMEBUFFER) or name == "/aliases/display0":
             continue
         assert got.get(name) == want.get(name), f"{name}: {got.get(name)}, not {want.get(name)}\n{log}"
         checks += 1
+    assert got[VCHIQ] == '"disabled"' and VCHIQ not in want
     # Broadcom's has two spaces around its own words, and the addresses are its own.
     words = lambda line: [w for w in line.strip('"').split() if not w.startswith(("smsc95xx.", "vc_mem."))]
     assert words(got["/chosen/bootargs"]) == words(want["/chosen/bootargs"])
@@ -194,7 +196,7 @@ def real(tmp):
     dtb, said, log = build(card, "", tmp, "plain")
     assert said["screen"] == "0" and not any(n.startswith(FRAMEBUFFER) for n in properties(dtb))
     shutil.copy(f"{tmp}/real0.dtb", os.path.join(os.path.dirname(tools[0]), "zero.dtb"))
-    print(f"tree: the same as Broadcom's firmware made, except for {len(DIFFERENT)} things and the framebuffer's format")
+    print(f"tree: the same as Broadcom's firmware made, except for {len(DIFFERENT)} things, VCHIQ and the framebuffer's address")
 
     # Every overlay there is: no crash, and it's either merged or left out.
     names = sorted(n[9:-5] for n in files if n.endswith(".dtbo"))

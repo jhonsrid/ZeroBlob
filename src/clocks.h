@@ -22,7 +22,8 @@ bool hdmi_powered(void);
 void hsm_off(void);
 
 /* PLLH, which makes the pixel clock. False if it doesn't lock, or can't do the rate. */
-bool pixel_clock_on(uint32_t khz);
+bool pixel_clock_on(uint32_t hz);
+#define PIXEL_MAX_HZ 162000000u /* 1% less than HSM */
 void pixel_clock_off(void);
 
 #endif

@@ -14,11 +14,14 @@ static uint32_t framebuffer[4u << 20];
 #define RAM_POINTER(view, address) (&framebuffer[((address) - boot.gpu_start) / 4])
 #include "../src/vpu/mailbox.c"
 #include "../src/vpu/screen.c"
+#include "../src/vpu/power.h"
 
 struct boot boot;
 uint32_t arm_ram = ARM_RAM, arm_measured_hz = 700001234;
 unsigned progress;
-static bool slow, sensor = true, logging;
+static uint32_t speed = 1000000000;
+static bool sensor = true, logging;
+#define CHECK_LATER(x) do { if (!(x)) { printf("mailbox: line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static struct surface shown;
 static const struct video_mode hd = { .name = "1080p", .width = 1920, .height = 1080, .pixel_khz = 148500 };
 
@@ -37,9 +40,27 @@ void wait_us(uint32_t us) { (void)us; }
 uint32_t chip_serial(void) { return 0x12345678; }
 uint32_t chip_revision(void) { return 0x900093; }
 uint32_t chip_customer_otp(uint32_t row) { return row + 100; }
-bool arm_is_slow(void) { return slow; }
-uint32_t cooling_flags(void) { return 0; }
+uint32_t core_hz = 250000000;
+uint32_t v3d_hz(void) { return 250000000; }
+uint32_t arm_hz(void) { return speed; }
+uint32_t speed_least(void) { return 700000000; }
+uint32_t speed_most(void) { return 1000000000; }
+void speed_request(uint32_t hz) { speed = hz < 700000000 ? 700000000 : hz > 1000000000 ? 1000000000 : hz; }
+bool speed_is_turbo(void) { return speed > 700000000; }
+uint32_t speed_hot(void) { return 85000; }
+uint32_t speed_flags(void) { return 0; }
+uint32_t voltage_now(void) { return speed_is_turbo() ? 1350000 : 1200000; }
+uint32_t voltage_least(void) { return 1200000; }
+uint32_t voltage_most(void) { return 1350000; }
 bool temperature(uint32_t *t) { *t = 36000; return sensor; }
+static bool v3d, v3d_broken, black, hdmi_stopped;
+static uint32_t clock_starts, clock_now;
+bool v3d_power(bool on) { if (v3d_broken) return false; v3d = on; return true; }
+bool v3d_powered(void) { return v3d; }
+void hdmi_blank(bool b) { CHECK_LATER(!hdmi_stopped); black = b; }
+void hdmi_off(enum hdmi_depth d) { CHECK_LATER(d == HDMI_PICTURE); hdmi_stopped = true; }
+void hdmi_phy_drive(void) {}
+bool pixel_clock_on(uint32_t hz) { clock_starts++; clock_now = hz; return true; }
 bool peripherals_powered(void) { return true; }
 bool peripheral_pll_on(void) { return true; }
 unsigned edid_read(uint8_t *e) { for (int i = 0; i < 128; i++) e[i] = (uint8_t)i; return 1; }
@@ -48,7 +69,7 @@ const struct video_mode *video_mode_find(uint32_t h) { (void)h; return &hd; }
 uint32_t video_mode_hz(const struct video_mode *m) { (void)m; return 60; }
 bool hdmi_on(uint32_t p, const struct video_mode *m, const struct surface *s) { (void)p; (void)m; shown = *s; return true; }
 void scaler_init(void) {}
-void scaler_change(const struct surface *s, uint32_t w, uint32_t h) { (void)w; (void)h; shown = *s; }
+void scaler_change(const struct surface *s, uint32_t w, uint32_t h) { (void)w; (void)h; CHECK_LATER(!hdmi_stopped); shown = *s; }
 uint32_t scaler_frame_count(void) { static uint32_t n, calls; return calls++ & 1 ? (n += 30) & 63 : n; }
 
 static unsigned checks;
@@ -74,18 +95,19 @@ static bool ask(uint32_t tag, uint32_t words, uint32_t a, uint32_t b)
 }
 
 /* What bcm2708_fb sends to set a mode. */
-static void legacy_framebuffer(uint32_t base)
+static void legacy_framebuffer(uint32_t base, uint32_t depth)
 {
+    const uint32_t bytes = 1920 * depth / 8;
     uint32_t list[] = {
-        0, 0, 0x48003, 8, 0, 1920, 1080, 0x48004, 8, 0, 1920, 1080, 0x48005, 4, 0, 16,
-        0x48009, 8, 0, 0, 0, 0x40001, 8, 0, base, 0, base ? 0x48008 : 0x40008, 4, 0, base ? 3840 : 0, 0,
+        0, 0, 0x48003, 8, 0, 1920, 1080, 0x48004, 8, 0, 1920, 1080, 0x48005, 4, 0, depth,
+        0x48009, 8, 0, 0, 0, 0x40001, 8, 0, base, 0, base ? 0x48008 : 0x40008, 4, 0, base ? bytes : 0, 0,
     };
     list[0] = sizeof list;
     property_message(list, 1024);
     CHECK(list[1] == MESSAGE_OK);
-    CHECK(list[5] == 1920 && list[6] == 1080 && list[10] == 1920 && list[11] == 1080 && list[15] == 16);
-    CHECK(list[24] == (ARM_RAM | boot.gpu_start) && list[25] == 3840 * 1080 && list[29] == 3840);
-    CHECK(shown.address == (ARM_RAM | boot.gpu_start) && shown.width == 1920 && shown.pitch == 3840);
+    CHECK(list[5] == 1920 && list[6] == 1080 && list[10] == 1920 && list[11] == 1080 && list[15] == depth);
+    CHECK(list[24] == (ARM_RAM | boot.gpu_start) && list[25] == bytes * 1080 && list[29] == bytes);
+    CHECK(shown.address == (ARM_RAM | boot.gpu_start) && shown.width == 1920 && shown.pitch == bytes && shown.depth == depth);
 }
 
 static void linux_asks(void)
@@ -108,10 +130,16 @@ static void linux_asks(void)
         CHECK(ask(0x38001, 3, id, 1) && ask(0x38002, 3, id, 1000));
     }
     CHECK(ask(0x30004, 3, 13, 0) && m[6] >= 120000000);     /* a limit that Linux has for HDMI's */
-    CHECK(ask(0x30002, 3, 3, 0) && m[6] == 700000000);
-    slow = true;
-    CHECK(ask(0x30002, 2, 3, 0) && m[6] == 350000000 && ask(0x30004, 2, 3, 0) && m[6] == 700000000);
-    slow = false;
+    /* raspberrypi-cpufreq, and what comes with it. */
+    CHECK(ask(0x30007, 3, 3, 0) && m[6] == 700000000 && ask(0x30004, 3, 3, 0) && m[6] == 1000000000);
+    CHECK(ask(0x38002, 3, 3, 700000000) && m[6] == 700000000 && speed == 700000000);
+    CHECK(ask(0x30003, 2, 1, 0) && m[6] == 1200000 && ask(0x30009, 2, 0, 0) && m[6] == 0);
+    CHECK(ask(0x30047, 2, 3, 0) && m[6] == 700001234);
+    CHECK(ask(0x38002, 3, 3, 1000000000) && m[6] == 1000000000 && ask(0x30002, 3, 3, 0) && m[6] == 1000000000);
+    CHECK(ask(0x30003, 2, 1, 0) && m[6] == 1350000 && ask(0x30003, 2, 2, 0) && m[6] == 1200000);
+    CHECK(ask(0x30047, 2, 3, 0) && m[6] == 1000001762);
+    CHECK(ask(0x38009, 2, 0, 0) && m[6] == 0 && speed == 700000000 && ask(0x38009, 2, 0, 1) && m[6] == 1);
+    CHECK(ask(0x38003, 2, 1, 1400000) && m[6] == 1350000);  /* that isn't up to the OS */
     /* raspberrypi-power */
     CHECK(ask(0x30030, 2, 23, ~0u) && m[6] != ~0u);
     CHECK(ask(0x38030, 2, 10, 1) && m[6] == 1 && ask(0x30030, 2, 10, 0) && m[6] == 1);
@@ -120,13 +148,14 @@ static void linux_asks(void)
     /* bcm2835-sdhost: "you do it". */
     CHECK(ask(0x38042, 3, 0, ~0u) && m[6] == ~0u);
     /* bcm2708_fb: first with memory of its own, which we don't take. */
-    CHECK(ask(0x40013, 1, 0, 0) && m[5] == 1 && ask(0x40014, 10, 0, 0) && m[6] == 1920 && m[8] == 16);
+    CHECK(ask(0x40013, 1, 0, 0) && m[5] == 1 && ask(0x40014, 10, 0, 0) && m[6] == 1920 && m[8] == 32);
     CHECK(ask(0x48013, 1, 0, 0));
-    legacy_framebuffer(0x9A000000);
-    legacy_framebuffer(0);
-    CHECK(ask(0x40002, 1, 1, 0));
+    legacy_framebuffer(0x9A000000, 32);
+    legacy_framebuffer(0, 16);
+    legacy_framebuffer(0, 32);
+    CHECK(ask(0x40002, 1, 1, 0) && m[5] == 1 && black && ask(0x40002, 1, 0, 0) && !black);
     /* The rest. */
-    CHECK(ask(0x30048, 0, 0, 0) && ask(0x30066, 0, 0, 0));
+    CHECK(ask(0x30048, 0, 0, 0));
     CHECK(ask(0x10003, 2, 0, 0) && !memcmp(m + 5, "\xB8\x27\xEB\x34\x56\x78", 6));
     CHECK(ask(0x10004, 2, 0, 0) && m[5] == 0x12345678 && !m[6]);
     CHECK(ask(0x30020, 34, 0, 0) && !m[6] && !memcmp(m + 7, edid, 128));
@@ -137,6 +166,31 @@ static void linux_asks(void)
     CHECK(!ask(0x50001, 2, 0, 0));
     /* Never: they'd write to memory that can't be erased. */
     CHECK(!ask(0x38021, 10, 0, 1));
+}
+
+/* vc4-kms-v3d */
+static void linux_takes_the_display(void)
+{
+    /* 3D: on, off to reset it, and refused if it doesn't work, or Linux would hang using it. */
+    CHECK(ask(0x38030, 2, 11, 1) && m[6] == 1 && v3d && ask(0x30030, 2, 11, 0) && m[6] == 1);
+    CHECK(ask(0x38030, 2, 11, 0) && m[6] == 0 && !v3d);
+    v3d_broken = true;
+    CHECK(!ask(0x38030, 2, 11, 1) && m[1] == MESSAGE_BAD && ask(0x30030, 2, 11, 9) && m[6] == 0);
+    v3d_broken = false;
+    /* The pixel clock isn't Linux's until the display is. */
+    CHECK(ask(0x30004, 3, 9, 0) && m[6] == 162000000 && ask(0x30007, 3, 9, 7) && m[6] == 0);
+    CHECK(ask(0x38002, 3, 9, 65000000) && m[6] == 148500000 && !clock_starts);
+    CHECK(ask(0x30066, 0, 0, 0) && hdmi_stopped && ask(0x30066, 0, 0, 0));
+    CHECK(ask(0x30002, 3, 9, 0) && m[6] == 148500000);
+    CHECK(ask(0x38002, 3, 9, 148500000) && m[6] == 148500000 && !clock_starts);
+    CHECK(ask(0x38002, 3, 9, 25175000) && m[6] == 25175000 && clock_now == 25175000);
+    CHECK(ask(0x38002, 3, 9, 0) && m[6] == 25175000 && ask(0x38002, 3, 9, 162000001) && m[6] == 25175000);
+    CHECK(clock_starts == 1);
+    /* HDMI's own clock is 1% faster than any of them, as Linux wants. */
+    CHECK(ask(0x38002, 3, 13, 163620000) && m[6] >= 163620000);
+    /* And the picture isn't ours any more: these must not change it. */
+    CHECK(ask(0x40001, 2, 16, 0) && m[5] == 0 && m[6] == 0);
+    CHECK(ask(0x48009, 2, 0, 10) && ask(0x40002, 1, 1, 0) && !black);
 }
 
 static void bad_messages(void)
@@ -173,10 +227,10 @@ static void bad_messages(void)
 static void broadcoms(void)
 {
     /* Where ours is right to be different: the versions, how the memory is divided, what we don't turn
-     * on or change (clocks, voltage), the sensor, and 16 bits to a pixel. */
+     * on, the other clocks, and the sensor. */
     static const uint32_t different[] = {
-        0x1, 0x3, 0x10005, 0x10006, 0x20002, 0x30001, 0x30002, 0x30003, 0x30004, 0x30005, 0x30006,
-        0x30007, 0x30009, 0x3000A, 0x30030, 0x30047, 0x40005, 0x40006, 0x40008,
+        0x1, 0x3, 0x10005, 0x10006, 0x20002, 0x30001, 0x30002, 0x30004, 0x30006,
+        0x30007, 0x30030, 0x30047,
     };
     char line[1000];
     unsigned same = 0, answered = 0;
@@ -218,14 +272,18 @@ int main(void)
     strcpy(boot.command_line, "root=/dev/x");
     CHECK(screen_on(true) == 0);
     struct surface s;
-    CHECK(screen_for_linux(true, &s) && s.width == 1920 && s.height == 1080 && s.pitch == 3840);
-    CHECK(framebuffer[0] == 0xFFFFFFFF && s.address == (ARM_RAM | 496u << 20));
+    CHECK(screen_for_linux(true, 16, &s) && s.width == 1920 && s.height == 1080 && s.pitch == 3840);
+    CHECK(framebuffer[0] == 0xFFFFFFFF && framebuffer[960 * 500 + 500] == 0xF81FF81F);
+    CHECK(screen_for_linux(true, 32, &s) && s.width == 1920 && s.height == 1080 && s.pitch == 7680);
+    CHECK(framebuffer[1920 * 500 + 1100] == 0xFF00FF && framebuffer[1920 * 500 + 300] == 0xFFFF00);
+    CHECK(framebuffer[0] == 0xFFFFFF && s.address == (ARM_RAM | 496u << 20));
     broadcoms();
     boot.gpu_start = 508u << 20;            /* no config.txt: there isn't room for all of it */
-    CHECK(screen_for_linux(false, &s) && s.width == 1280 && s.height == 720 && !framebuffer[0]);
+    CHECK(screen_for_linux(false, 32, &s) && s.width == 1280 && s.height == 720 && s.depth == 16 && !framebuffer[0]);
     boot.gpu_start = 496u << 20;
-    CHECK(screen_for_linux(false, &s) && s.width == 1920);
+    CHECK(screen_for_linux(false, 32, &s) && s.width == 1920);
     linux_asks();
+    linux_takes_the_display();
     bad_messages();
     printf("mailbox: %u things right\n", checks);
     return 0;

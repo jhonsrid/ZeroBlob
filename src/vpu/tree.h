@@ -18,9 +18,10 @@ void tree_put(uint32_t address, uint32_t room);
 /* Say where the initramfs is. False if it couldn't. */
 bool tree_initrd(uint32_t address, uint32_t start, uint32_t end);
 
-/* The framebuffer that's already on the screen, RGB565, so that Linux has somewhere to write from the
+/* The framebuffer that's already on the screen, so that Linux has somewhere to write from the
  * start. Only if its driver for our mailbox's framebuffer is off (vc4-kms-v3d does that): they would
  * both use it. Returns true if it's there. */
-bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t height, uint32_t pitch);
+bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t height, uint32_t pitch,
+                 uint32_t depth);
 
 #endif

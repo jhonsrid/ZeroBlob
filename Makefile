@@ -1,5 +1,6 @@
 #   make            build/bootcode.bin (needs tools/build-toolchain.sh)
 #   make test       our own code, on this computer (macOS)
+#   make build/speedtest.bin   to use as bootcode.bin: which speeds and voltages work? (needs arm-none-eabi-gcc)
 #   make clean
 
 .PHONY: all test clean
@@ -11,7 +12,7 @@ VPU_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-common \
 VPU_COMMON  := start.S runtime.c led.c uart.c ramtest.c core.c
 STAGE1      := $(VPU_COMMON) stage1.c sdram.c stage2_image.S
 STAGE2      := $(VPU_COMMON) stage2.c cache.c sd.c fat.c arm.c mailbox.c power.c screen.c usb_phy.c edid.c \
-               temperature.c cooling.c config.c boot.c chip.c gpio.c tree.c libc.c
+               temperature.c speed.c config.c boot.c chip.c gpio.c tree.c libc.c
 STAGE2_SHARED := $(patsubst %,build/vpu-obj/src/%.o,hdmi.c clocks.c scaler.c)
 # Other people's code, unchanged: optimised for size, and without what we don't use.
 THIRD_PARTY := $(patsubst %,src/third_party/%,libfdt/fdt.c libfdt/fdt_ro.c libfdt/fdt_rw.c libfdt/fdt_sw.c \
@@ -37,6 +38,25 @@ build/stage2.elf: $(call vpu_objs,$(STAGE2)) $(STAGE2_SHARED) $(THIRD_PARTY_OBJS
 
 build/vpu-obj/src/vpu/stage2_image.S.o: build/stage2.bin
 
+# The speed test: the same, but for what the second stage does.
+ARM         ?= arm-none-eabi-
+SPEEDTEST   := $(filter-out stage2.c arm.c mailbox.c speed.c boot.c tree.c libc.c fat.c sd.c usb_phy.c gpio.c config.c chip.c,$(STAGE2)) chip.c
+SPEEDTEST_OWN := $(patsubst %,build/vpu-obj/src/speedtest/%.o,main.c arm_image.S)
+build/speedtest-arm.elf: $(addprefix src/speedtest/,arm_main.c arm.ld shared.h work.h)
+	@mkdir -p $(@D)
+	$(ARM)gcc -std=gnu11 -O2 -Wall -Wextra -ffreestanding -nostdlib -mcpu=arm1176jzf-s -marm -mfpu=vfp -mfloat-abi=hard \
+	    -T src/speedtest/arm.ld -Wl,--no-warn-rwx-segments src/speedtest/arm_main.c -lgcc -o $@
+build/speedtest-arm.bin: build/speedtest-arm.elf
+	$(ARM)objcopy -O binary $< $@
+build/vpu-obj/src/speedtest/arm_image.S.o: build/speedtest-arm.bin
+build/speedtest2.elf: $(call vpu_objs,$(SPEEDTEST)) $(SPEEDTEST_OWN) $(STAGE2_SHARED) src/vpu/stage2.ld
+	$(vpu_link)
+build/vpu-obj/speedtest_image.S.o: src/vpu/stage2_image.S build/speedtest2.bin Makefile
+	@mkdir -p $(@D)
+	$(VPU)gcc $(VPU_CFLAGS) -DSTAGE2_IMAGE='"build/speedtest2.bin"' -c $< -o $@
+build/speedtest.elf: $(filter-out %/stage2_image.S.o,$(call vpu_objs,$(STAGE1))) build/vpu-obj/speedtest_image.S.o src/vpu/bootcode.ld
+	$(vpu_link)
+
 build/vpu-obj/%.o: % Makefile
 	@mkdir -p $(dir $@)
 	$(VPU)gcc $(VPU_CFLAGS) -c $< -o $@
@@ -49,6 +69,7 @@ build/tests/%: tests/%.c $(wildcard src/vpu/*.[ch]) tests/host/hw.h
 	$(HOST_CC) $< $(HOST_SOURCES_$*) -o $@
 HOST_SOURCES_fat_tool  := src/vpu/fat.c
 HOST_SOURCES_test_sd   := src/vpu/sd.c
+HOST_SOURCES_test_speed := $(addprefix src/vpu/,speed.c arm.c core.c config.c)
 HOST_SOURCES_boot_tool := $(addprefix src/vpu/,fat.c config.c boot.c gpio.c tree.c)
 build/tests/boot_tool build/tests/boot_tool_own_libc: HOST_CC += $(THIRD_PARTY_INCLUDE)
 # Our own code gets every warning, and other people's none.
@@ -70,12 +91,17 @@ build/tests/test_libc: tests/test_libc.c src/vpu/libc.c tests/host/own_libc.h
 	@mkdir -p $(@D)
 	$(HOST_CC) $(OWN_LIBC) -c src/vpu/libc.c -o $(@D)/libc.o
 	$(HOST_CC) $(@D)/libc.o $< -o $@
-# These include src/vpu/arm.c, and mailbox.c and screen.c.
+# These include src/vpu/arm.c; mailbox.c and screen.c; and power.c and src/clocks.c.
+build/tests/test_display_power: HOST_CC += -Isrc
 build/tests/test_mailbox: HOST_CC += -Isrc -DFIRMWARE_DATE=1u
+build/tests/test_speedtest: HOST_CC += -ffp-contract=off
+build/tests/test_speedtest: src/speedtest/shared.h src/speedtest/work.h
+# (arm.c has the VPU's addresses, which are half the size of a Mac's; this test never uses them.)
+build/tests/test_speed: HOST_CC += -Wno-int-to-pointer-cast
 build/tests/test_arm: HOST_CC := $(filter-out -fsanitize=%,$(HOST_CC))
 
 # They don't depend on each other, so they all run at once.
-TESTS := test-sd test-fat16 test-fat32 test-boot test-arm test-libc test-mailbox test-tree-small test-tree-real
+TESTS := test-sd test-fat16 test-fat32 test-boot test-arm test-libc test-mailbox test-display-power test-speed test-speedtest test-tree-small test-tree-real
 .PHONY: $(TESTS)
 test:
 	@$(MAKE) --no-print-directory -j$(words $(TESTS)) $(TESTS)
@@ -87,6 +113,12 @@ test-fat32: build/tests/fat_tool
 	@python3 tests/test_fat.py $< 32
 test-boot: build/tests/boot_tool
 	@python3 tests/test_boot.py $<
+test-display-power: build/tests/test_display_power
+	$<
+test-speedtest: build/tests/test_speedtest
+	@$<
+test-speed: build/tests/test_speed
+	@$<
 test-mailbox: build/tests/test_mailbox
 	@if [ -f captures/default.tar.gz ]; then tar xzOf captures/default.tar.gz default/mailbox; fi | $<
 test-libc: build/tests/test_libc
@@ -99,4 +131,4 @@ test-arm: build/tests/test_arm
 clean:
 	rm -rf build
 
--include $(VPU_OBJS:.o=.d)
+-include $(VPU_OBJS:.o=.d) $(SPEEDTEST_OWN:.o=.d)

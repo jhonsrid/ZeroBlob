@@ -9,11 +9,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* An RGB565 picture in memory. */
+/* A picture in memory: RGB565, or words of 0x__RRGGBB. */
 struct surface {
     uint32_t address;           /* as the GPU sees it */
     uint32_t width, height;
     uint32_t pitch;             /* bytes from one row to the next */
+    uint32_t depth;             /* 16 or 32 bits to a pixel */
 };
 
 /* Set up the scaler itself, once, from power on: Broadcom's firmware does this too. */

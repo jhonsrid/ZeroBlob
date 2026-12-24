@@ -138,6 +138,39 @@ bool core_fast(void)
     return true;
 }
 
+uint32_t core_hz = CORE_START_HZ, core_pll_hz = 1000000000;
+#define CORE_PLL_MOST_HZ    1200000000u     /* what Broadcom's firmware has, for 400 MHz */
+#define CORE_PLL_STEP_HZ    19200000u       /* one more in the multiplier: crystal * 2 (prescaler) / 2 */
+
+/* Change PLLC while it runs. Nothing may be using it. */
+static bool set_pllc(uint32_t hz)
+{
+    const uint32_t multiplier = (uint32_t)(((uint64_t)hz << 20) / CORE_PLL_STEP_HZ);
+    set(A2W_PLLC_FRAC, multiplier & 0xFFFFF);
+    set(A2W_PLLC_CTRL, (reg_read(A2W_PLLC_CTRL) & 0xFFFFFF & ~0x3FFu) | multiplier >> 20);
+    wait_us(200);
+    return reg_wait(CM_LOCK, LOCK_PLLC, LOCK_PLLC, 100000);
+}
+
+bool core_speed(uint32_t hz)
+{
+    uint32_t divider = CORE_PLL_MOST_HZ / hz;
+    /* On the crystal meanwhile, as in core_fast. */
+    set(CM_VPUCTL, CM_FRAC | CM_GATE | SRC_CRYSTAL);
+    bool ok = set_pllc(hz * divider);
+    if (ok) {
+        core_hz = hz;
+        core_pll_hz = hz * divider;
+        set(CM_VPUDIV, divider << 12);
+    } else {
+        set_pllc(core_pll_hz);
+    }
+    set(CM_VPUCTL, CM_GATE | SRC_PLLC_CORE0);
+    set(CM_VPUCTL, CM_GATE | SRC_PLLC_CORE0 | CM_ENABLE);
+    fw_log("core: %u Hz%s\n", (unsigned)core_hz, ok ? "" : ", as PLLC didn't lock for more");
+    return ok;
+}
+
 bool emmc_clock_on(void)
 {
     set(CM_EMMCCTL, SRC_PLLD_PER);

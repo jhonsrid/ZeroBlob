@@ -5,6 +5,7 @@
  * steps are also in Linux's bcm2835-power.c.
  */
 #include "power.h"
+#include "core.h"
 #include "hw.h"
 
 #define PASSWORD        0x5A000000u
@@ -88,3 +89,82 @@ unsigned peripherals_power_on(void)
 }
 
 bool peripherals_powered(void) { return peripherals_ok; }
+
+#define PM_GRAFX        0x7E10010C
+#define   V3D_RUN           (1u << 6)
+#define CM_V3DCTL       0x7E101038
+#define   CM_SRC_PLLC_CORE0 5u
+#define   CM_ENABLE         (1u << 4)
+#define   CM_BUSY           (1u << 7)
+#define CM_V3DDIV       0x7E10103C
+#define ASB_V3D_SLAVE   0x7E00A008          /* the bridges between its clock and the bus's */
+#define ASB_V3D_MASTER  0x7E00A00C
+#define   ASB_STOP          (1u << 0)
+#define   ASB_STOPPED       (1u << 1)
+
+static bool v3d_on;
+
+#define V3D_MOST_HZ     300000000u          /* with Broadcom's firmware */
+static uint32_t v3d_divider(void) { return (core_pll_hz + V3D_MOST_HZ - 1) / V3D_MOST_HZ; }
+uint32_t v3d_hz(void) { return core_pll_hz / v3d_divider(); }
+
+static bool v3d_clock(bool on)
+{
+    set(CM_V3DCTL, value(CM_V3DCTL) & ~CM_ENABLE);
+    bool ok = reg_wait(CM_V3DCTL, CM_BUSY, 0, 1000);
+    if (on) {
+        set(CM_V3DCTL, CM_SRC_PLLC_CORE0);
+        set(CM_V3DDIV, v3d_divider() << 12);
+        set(CM_V3DCTL, CM_SRC_PLLC_CORE0 | CM_GATE);
+        set(CM_V3DCTL, CM_SRC_PLLC_CORE0 | CM_GATE | CM_ENABLE);
+        ok = reg_wait(CM_V3DCTL, CM_BUSY, CM_BUSY, 1000) && ok;
+    }
+    return ok;
+}
+
+static bool bridge(uint32_t reg, bool on)
+{
+    set(reg, on ? value(reg) & ~ASB_STOP : value(reg) | ASB_STOP);
+    return reg_wait(reg, ASB_STOPPED, on ? 0 : ASB_STOPPED, 1000);
+}
+
+static bool v3d_start(void)
+{
+    static bool supplied;
+    if (!supplied && power_domain_on(PM_GRAFX, V3D_RUN))
+        return false;
+    supplied = true;
+    /* The reset needs some of its clock to get through, and then goes away with it stopped. */
+    if (!v3d_clock(true))
+        return false;
+    wait_us(1);
+    v3d_clock(false);
+    set(PM_GRAFX, value(PM_GRAFX) | V3D_RUN);
+    return v3d_clock(true) && bridge(ASB_V3D_MASTER, true) && bridge(ASB_V3D_SLAVE, true);
+}
+
+bool v3d_power(bool on)
+{
+    if (on == v3d_on)
+        return true;
+    if (on) {
+        v3d_on = v3d_start();
+        if (!v3d_on)
+            fw_log("power: 3D didn't start (power %08x, clock %08x)\n",
+                   (unsigned)reg_read(PM_GRAFX), (unsigned)reg_read(CM_V3DCTL));
+        return v3d_on;
+    }
+    /* If it won't let go of the bus, stopping it could hang that. */
+    if (!bridge(ASB_V3D_SLAVE, false))
+        return false;
+    if (!bridge(ASB_V3D_MASTER, false)) {
+        bridge(ASB_V3D_SLAVE, true);
+        return false;
+    }
+    v3d_on = false;
+    v3d_clock(false);
+    set(PM_GRAFX, value(PM_GRAFX) & ~V3D_RUN);
+    return true;
+}
+
+bool v3d_powered(void) { return v3d_on; }

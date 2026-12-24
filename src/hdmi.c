@@ -146,12 +146,17 @@ static void encoder_reset(void)
     reg_write(HDMI_SW_RESET, 0);
 }
 
-static void phy_setup(void)
+void hdmi_phy_drive(void)
 {
     /* What Broadcom's firmware has, for 720p and 1080p alike. */
     static const uint32_t drive[4] = { 0x430218, 0x010C00, 0x180086, 0x000040 };
     for (int i = 3; i >= 0; i--)
         reg_write(A2W_HDMI_CTL0 + (uint32_t)i * 4, A2W_PASSWORD | drive[i]);
+}
+
+static void phy_setup(void)
+{
+    hdmi_phy_drive();
     reg_write(HDMI_PHY_RESET, 0xFu << 16);
     reg_write(HDMI_PHY_RESET, 0);
     reg_clear(HDMI_PHY_CTL_0, PHY_RNG_PWRDN);
@@ -235,6 +240,14 @@ static bool recenter_fifo(void)
 
 /* --- all of it --- */
 
+void hdmi_blank(bool blank)
+{
+    if (blank)
+        reg_set(HD_VID_CTL, VID_CTL_BLANKPIX);
+    else
+        reg_clear(HD_VID_CTL, VID_CTL_BLANKPIX);
+}
+
 void hdmi_off(enum hdmi_depth depth)
 {
     if (!hsm_running() || !hdmi_powered()) {    /* can't use its registers, nor need to */
@@ -274,7 +287,7 @@ bool hdmi_on(enum hdmi_depth depth, const struct video_mode *m, const struct sur
             return false;
         hdmi_power_on();
     }
-    if (depth >= HDMI_PIXEL_CLOCK && !pixel_clock_on(m->pixel_khz))
+    if (depth >= HDMI_PIXEL_CLOCK && !pixel_clock_on(m->pixel_khz * 1000))
         return false;
     encoder_reset();
     phy_setup();

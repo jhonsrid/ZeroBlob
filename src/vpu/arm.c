@@ -49,6 +49,8 @@
 #define ARM_CONTROL1    0x7E00B440
 #define   C1_PERIPHERALS_ON 0x0100u
 #define   C1_BRIDGE_STOP    0x0200u
+#define ARM_STATUS      0x7E00B444
+#define   S_BRIDGE_STOPPED  (1u << 31)
 #define ARM_ERRHALT     0x7E00B448
 #define ARM_ID          0x7E00B44C
 #define   ARM_ID_VALUE      0x364D5241u     /* "ARM6" */
@@ -87,33 +89,50 @@ static uint32_t value(uint32_t reg) { return reg_read(reg) & 0xFFFFFF; }
 static void set(uint32_t reg, uint32_t v) { reg_write(reg, PASSWORD | v); }
 
 /* What the ARM runs first, at 0: it leaves two markers, for us to see that it works, times itself
- * against the system timer, and goes to the last page. There it waits, out of the way, while we put
+ * against the system timer, sees if its floating point works, and goes to the last page. There it waits, out of the way, while we put
  * back whatever belongs at 0. Then it passes on the machine type and the tags' address, as Broadcom's
  * firmware does, and goes to the kernel. */
 static void write_start_code(void)
 {
     static const uint32_t code[] = {
-        0xE59F304C,                         /* ldr r3, marker */
-        0xE59F004C,                         /* ldr r0, word */
-        0xE5830000,                         /* str r0, [r3]          the ARM works */
-        0xE59F4048,                         /* ldr r4, timer */
-        0xE5945000,                         /* ldr r5, [r4]          (a peripheral) */
-        0xE5830004,                         /* str r0, [r3, #4]      so do the peripherals */
+        0xEA000001,                         /* b 1f */
+        0xE3A09002,                         /* mov r9, #2                         an undefined instruction comes here (4) */
+        0xE1B0F00E,                         /* movs pc, lr */
+        0xE59F3084,                         /* ldr r3, marker */
+        0xE59F0084,                         /* ldr r0, word */
+        0xE5830000,                         /* str r0, [r3]                       the ARM works */
+        0xE59F4080,                         /* ldr r4, timer */
+        0xE5945000,                         /* ldr r5, [r4]                       (a peripheral) */
+        0xE5830004,                         /* str r0, [r3, #4]                   so do the peripherals */
+        0xE3A09001,                         /* mov r9, #1 */
+        0xEE118F50,                         /* mrc p15, 0, r8, c1, c0, 2          floating point: allow it, */
+        0xE388160F,                         /* orr r1, r8, #0xF00000 */
+        0xEE011F50,                         /* mcr p15, 0, r1, c1, c0, 2 */
+        0xE3A00000,                         /* mov r0, #0 */
+        0xEE070F95,                         /* mcr p15, 0, r0, c7, c5, 4 */
+        0xE3A01101,                         /* mov r1, #0x40000000 */
+        0xEEE81A10,                         /* fmxr fpexc, r1                     turn it on, */
+        0xE2832020,                         /* add r2, r3, #32 */
+        0xEC828B06,                         /* vstmia r2, {d8-d10}                and does it work? */
+        0xEEE80A10,                         /* fmxr fpexc, r0                     off again, as an OS expects */
+        0xEE018F50,                         /* mcr p15, 0, r8, c1, c0, 2 */
+        0xEE070F95,                         /* mcr p15, 0, r0, c7, c5, 4 */
+        0xE5839010,                         /* str r9, [r3, #16]                  1 if it works, 2 if not */
         0xE3A06005,                         /* mov r6, #5 */
-        0xEE0F6F1C,                         /* mcr p15, 0, r6, c15, c12, 0   count its cycles */
+        0xEE0F6F1C,                         /* mcr p15, 0, r6, c15, c12, 0        count its cycles */
         0xE5945000,                         /* ldr r5, [r4] */
         0xEE1F6F3C,                         /* mrc p15, 0, r6, c15, c12, 1 */
-        0xE5947000,                         /* ldr r7, [r4]          for 10240 us */
+        0xE5947000,                         /* ldr r7, [r4]                       for 10240 us */
         0xE0477005,                         /* sub r7, r7, r5 */
         0xE3570B0A,                         /* cmp r7, #10240 */
-        0x3AFFFFFB,                         /* blo .-12 */
+        0x3AFFFFFB,                         /* blo 2b */
         0xEE1F8F3C,                         /* mrc p15, 0, r8, c15, c12, 1 */
         0xE0488006,                         /* sub r8, r8, r6 */
-        0xE5837008,                         /* str r7, [r3, #8]      microseconds */
-        0xE583800C,                         /* str r8, [r3, #12]     cycles */
+        0xE5837008,                         /* str r7, [r3, #8]                   microseconds */
+        0xE583800C,                         /* str r8, [r3, #12]                  cycles */
         0xE3A00000,                         /* mov r0, #0 */
         0xEE0F0F1C,                         /* mcr p15, 0, r0, c15, c12, 0 */
-        0xE59FF008,                         /* ldr pc, last page */
+        0xE59FF008,                         /* ldr pc, last */
         MARKER, ARM_WORKS, 0x20003004,
     };
     static const uint32_t wait[] = {
@@ -132,7 +151,7 @@ static void write_start_code(void)
     ram[sizeof code / 4] = LAST_PAGE;
     for (unsigned i = 0; i < sizeof wait / 4; i++)
         ram[LAST_PAGE / 4 + i] = wait[i];
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < 5; i++)
         ram[MARKER / 4 + i] = 0;
 }
 
@@ -212,25 +231,37 @@ static void map_memory(void)
     }
 }
 
-/* What PLLB multiplies the crystal by, and the fraction, of 2^20. */
+/* PLLB is the crystal * its multiplier, which has 20 fraction bits; and the ARM's clock is half of
+ * that. Above 1750 MHz the multiplier can't keep up, so there's a prescaler, which doubles it: then 1 GHz
+ * is 52.083, as it is with Broadcom's firmware. Whether it's used is settled before the ARM starts. */
 #define PLL_MULTIPLIER      0x3FFu
-#define FULL_SPEED          72u
-#define FULL_SPEED_FRACTION 961195u
-#define HALF_SPEED          36u
-#define HALF_SPEED_FRACTION 480597u
+#define PLL_FRACTION        0xFFFFFu
+#define ANA1_PRESCALER      (1u << 14)
+#define ARM_STEP_HZ         9600000u        /* one more in the multiplier, without the prescaler */
+#define PLAIN_MOST_HZ       875000000u
+static bool prescaled;
+static uint32_t first_speed = ARM_START_HZ;
+void arm_allow(uint32_t most, uint32_t first)
+{
+    prescaled = most > PLAIN_MOST_HZ;
+    first_speed = first;
+}
+static uint32_t multiplier_for(uint32_t hz)
+{
+    return (uint32_t)(((uint64_t)hz << 20) / (prescaled ? ARM_STEP_HZ * 2 : ARM_STEP_HZ));
+}
 
-/* PLLB: 19.2 MHz * (72 + 961195/2^20) = 1400 MHz, / 2. Broadcom's firmware also runs a Zero at
- * 700 MHz, or 1 GHz when it's busy, which may need more voltage. */
 static bool start_clock(void)
 {
     set(A2W_XOSC_CTRL, value(A2W_XOSC_CTRL) | XOSC_PLLB);
-    set(A2W_PLLB_FRAC, FULL_SPEED_FRACTION);
-    set(A2W_PLLB_CTRL, FULL_SPEED | CTRL_PDIV_1);
+    const uint32_t multiplier = multiplier_for(ARM_START_HZ);
+    set(A2W_PLLB_FRAC, multiplier & PLL_FRACTION);
+    set(A2W_PLLB_CTRL, multiplier >> 20 | CTRL_PDIV_1);
     set(CM_PLLB, PLL_DIGRST | PLL_ANARST);
     set(CM_PLLB, PLL_DIGRST | PLL_ANARST | PLLB_HOLDARM);
     set(A2W_PLLB_ANA0 + 12, 0x100);
     set(A2W_PLLB_ANA0 + 8, 0);
-    set(A2W_PLLB_ANA0 + 4, 0x140000);
+    set(A2W_PLLB_ANA0 + 4, 0x140000 | (prescaled ? ANA1_PRESCALER : 0));
     set(A2W_PLLB_ANA0, 0);
 
     set(CM_PLLB, 0xAA);                     /* hold every output */
@@ -259,26 +290,27 @@ static bool start_clock(void)
     return true;
 }
 
-/* Move PLLB itself, 19.2 MHz at a time, so that the clock never has a break or a short pulse in
+/* Move PLLB itself, a step at a time, so that the clock never has a break or a short pulse in
  * it. (Changing the divider after it may have: the ARM's floating point stopped working.) */
-static bool is_slow;
-void arm_slow(bool slow)
+static uint32_t speed = ARM_START_HZ;
+void arm_speed(uint32_t hz)
 {
-    uint32_t control = value(A2W_PLLB_CTRL) & ~PLL_MULTIPLIER;
+    const uint32_t control = value(A2W_PLLB_CTRL) & ~PLL_MULTIPLIER;
     uint32_t at = value(A2W_PLLB_CTRL) & PLL_MULTIPLIER;
-    const uint32_t to = slow ? HALF_SPEED : FULL_SPEED;
+    const uint32_t to = multiplier_for(hz);
     set(A2W_PLLB_FRAC, 0);
     wait_us(50);
-    while (at != to) {
-        at += at < to ? 1 : -1u;
+    while (at != to >> 20) {
+        at += at < to >> 20 ? 1 : -1u;
         set(A2W_PLLB_CTRL, control | at);
         wait_us(50);
     }
-    set(A2W_PLLB_FRAC, slow ? HALF_SPEED_FRACTION : FULL_SPEED_FRACTION);
-    is_slow = slow;
-    fw_log("arm: %s speed, lock %08x\n", slow ? "half" : "full", (unsigned)reg_read(CM_LOCK));
+    set(A2W_PLLB_FRAC, to & PLL_FRACTION);
+    wait_us(50);
+    speed = hz;
+    fw_log("arm: %u Hz, lock %08x\n", (unsigned)hz, (unsigned)reg_read(CM_LOCK));
 }
-bool arm_is_slow(void) { return is_slow; }
+uint32_t arm_hz(void) { return speed; }
 
 unsigned arm_power_problem;
 
@@ -329,8 +361,8 @@ static void read_speed(void)
             return;
     uint32_t us = m[2], cycles = m[3];
     if (us)
-        arm_measured_hz = (uint32_t)((uint64_t)cycles * 1000000 / us);
-    fw_log("arm: %u cycles in %u us, %u Hz\n", (unsigned)cycles, (unsigned)us,
+        arm_measured_hz = (uint32_t)((uint64_t)cycles * 1000000 / us * ARM_START_HZ / speed);
+    fw_log("arm: %u cycles in %u us, %u Hz (as if at the usual speed)\n", (unsigned)cycles, (unsigned)us,
            (unsigned)arm_measured_hz);
 }
 
@@ -347,6 +379,42 @@ static bool run(void)
     return ran;
 }
 
+/* On the real Zero, floating point doesn't work after about 1 reset in 25: the first instruction that uses
+ * it is undefined, though it's allowed and turned on. Another reset puts it right. Call this after
+ * read_speed, which waits for the ARM to have found out. */
+#define MOST_RESETS     20
+static uint32_t resets;
+static bool float_works(void) { return *RAM_POINTER(arm_ram, MARKER + 16) == 1; }
+
+/* Hold the ARM in reset, when nothing of its is on its way to or from memory. */
+static void hold_in_reset(void)
+{
+    reg_set(ARM_CONTROL1, C1_BRIDGE_STOP);
+    if (!reg_wait(ARM_STATUS, S_BRIDGE_STOPPED, S_BRIDGE_STOPPED, 100000))
+        fw_log("arm: its bus is still busy (%08x)\n", (unsigned)reg_read(ARM_STATUS));
+    set(PM_PROC, value(PM_PROC) & ~PM_ARM_RUN);
+    wait_us(1000);
+    cache_flush();                          /* the start code is written past the cache */
+}
+
+/* After run: until floating point works, too. */
+static bool run_until_float_works(void)
+{
+    for (resets = 0; ; resets++) {
+        if (!marked(1))
+            return false;
+        read_speed();
+        if (float_works())
+            return true;
+        fw_log("arm: floating point doesn't work, after %u more resets\n", (unsigned)resets);
+        if (resets == MOST_RESETS)          /* not every OS needs it */
+            return true;
+        hold_in_reset();
+        if (!run())
+            return false;
+    }
+}
+
 enum arm_result arm_start(void)
 {
     if (reg_read(ARM_ID) != ARM_ID_VALUE)
@@ -356,6 +424,8 @@ enum arm_result arm_start(void)
     reg_set(ARM_CONTROL1, C1_PERIPHERALS_ON);
     if (!start_clock())
         return ARM_NO_CLOCK;
+    if (first_speed != ARM_START_HZ)
+        arm_speed(first_speed);
     keep_first_page();
     arm_power_problem = power_domain_on(PM_PROC, PM_ARM_RUN);
     if (!run()) {
@@ -374,9 +444,8 @@ enum arm_result arm_start(void)
         if (!run())
             return arm_power_problem ? ARM_NO_POWER : ARM_NEVER_RAN;
     }
-    if (!marked(1))
+    if (!run_until_float_works())
         return ARM_NO_PERIPHERALS;
-    read_speed();
     go_to_kernel();
     return ARM_OK;
 }

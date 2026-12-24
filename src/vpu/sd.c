@@ -59,7 +59,7 @@
 static bool big;
 
 /* The card's clock is the core's / (n + 2). */
-static void set_clock(uint32_t hz) { reg_write(SDCDIV, (CORE_HZ + hz - 1) / hz - 2); }
+static void set_clock(uint32_t hz) { reg_write(SDCDIV, (core_hz + hz - 1) / hz - 2); }
 
 /* Send a command. `reply`, if any, gets the first word. */
 static bool command(uint32_t number, uint32_t flags, uint32_t argument, uint32_t *reply)

@@ -5,6 +5,9 @@
 .globl stage2_start
 .globl stage2_end
 stage2_start:
-    .incbin "build/stage2.bin"
+#ifndef STAGE2_IMAGE
+#define STAGE2_IMAGE "build/stage2.bin"
+#endif
+    .incbin STAGE2_IMAGE
 .balign 4
 stage2_end:

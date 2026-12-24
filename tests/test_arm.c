@@ -41,6 +41,8 @@ uint32_t now_us(void)
 void wait_us(uint32_t us) { (void)us; }
 
 static pid_t qemu;
+static unsigned bad_starts;                 /* say that floating point doesn't work, this many times */
+static void stop(void);
 static const char *file;
 static char debugger[100];
 
@@ -70,6 +72,7 @@ void reg_write(uint32_t r, uint32_t v)
     if (r != ARM_CONTROL1 || v & C1_BRIDGE_STOP || !mapped)
         return;
     mapped = false;
+    stop();                                 /* a reset */
     qemu = fork();
     if (!qemu) {
         char backend[256], gdb[128];
@@ -85,6 +88,11 @@ void reg_write(uint32_t r, uint32_t v)
     for (int i = 0; i < 1000 && !*cycles_done; i++)
         usleep(10000);
     usleep(10000);
+    assert(*RAM_POINTER(0, MARKER + 16) == 1);
+    if (bad_starts) {
+        bad_starts--;
+        *RAM_POINTER(0, MARKER + 16) = 2;
+    }
 }
 
 /* One request to QEMU's debugger port, and its answer. */
@@ -245,6 +253,9 @@ int main(int argc, char **argv)
     test("kernel_old", 0, false, true, "x");
     test("kernel_old, no tags", 0, false, false, "");
     test("ARM stub", 0x8000, true, true, "x");
+    bad_starts = 3;
+    test("floating point bad 3 times", 0x8000, false, true, "x");
+    assert(!bad_starts && resets == 3);
     tree = 0x1EFF0000;
     test("device tree", 0x8000, false, true, "x");
     test("device tree and kernel_old", 0, false, false, "x");
