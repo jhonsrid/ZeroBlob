@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Tests src/vpu/fat.c on FAT16 and FAT32 images that macOS makes and fills."""
-import os, random, re, subprocess, sys, tempfile
+import os, random, re, struct, subprocess, sys, tempfile
 
 tool = os.path.abspath(sys.argv[1])
 
@@ -93,6 +93,48 @@ def test(kind, megabytes):
         print(f"fat: {kind}: {len(want)} files right, {len(none)} rightly not found; "
               f"pieces1.bin took {most} reads")
 
+def test_small_fat32(megabytes):
+    """FAT32 with fewer clusters than it should have. mkfs.vfat -F 32 makes these, but macOS won't."""
+    blocks, per_cluster, reserved = megabytes * 2048, 8, 32
+    fat_blocks = ((blocks - reserved) // per_cluster * 4 + 8 + 511) // 512
+    data_start = reserved + 2 * fat_blocks
+    clusters = (blocks - data_start) // per_cluster
+    assert clusters < 65525
+    kernel = random.Random(megabytes).randbytes(300_001)
+    count = -(-len(kernel) // (per_cluster * 512))
+    end = 0x0FFFFFFF
+    # The top folder is cluster 2, and the file is from 3 on, but for a gap after its first.
+    chain = [3] + list(range(5, 4 + count))
+    fat = [0] * (5 + count)
+    fat[:3] = 0x0FFFFFF8, end, end
+    for this, following in zip(chain, chain[1:] + [end]):
+        fat[this] = following
+
+    image = bytearray(blocks * 512)
+    struct.pack_into("<3s8sHBHBHHBHHHII", image, 0, b"\xEB\x58\x90", b"mkfs.fat", 512, per_cluster, reserved,
+                     2, 0, 0, 0xF8, 0, 32, 64, 0, blocks)
+    struct.pack_into("<IHHI", image, 36, fat_blocks, 0, 0, 2)
+    image[82:90], image[510:512] = b"FAT32   ", b"\x55\xAA"
+    for i in range(2):
+        struct.pack_into(f"<{len(fat)}I", image, (reserved + i * fat_blocks) * 512, *fat)
+    struct.pack_into("<11sB8xH4xHI", image, data_start * 512, b"KERNEL  IMG", 0x20, 0, chain[0], len(kernel))
+    for i, cluster in enumerate(chain):
+        piece = kernel[i * per_cluster * 512:(i + 1) * per_cluster * 512]
+        at = (data_start + (cluster - 2) * per_cluster) * 512
+        image[at:at + len(piece)] = piece
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(f"{tmp}/raw", "wb") as f:
+            f.write(image)
+        found, missing = run(tool, f"{tmp}/raw", "kernel.img", "missing").splitlines()
+    assert found != "none", f"{clusters} clusters: kernel.img not found"
+    size, digest, _ = found.split()
+    assert (int(size), int(digest, 16)) == (len(kernel), fnv(kernel)), found
+    assert missing == "none", missing
+    print(f"fat: FAT32 with only {clusters} clusters: right")
+
+if "32" in sys.argv[2:] or len(sys.argv) == 2:
+    for megabytes in (10, 100):                 # fewer than FAT16 needs, and as many as it has
+        test_small_fat32(megabytes)
 for kind, megabytes in (("16", 100), ("32", 600)):
     if kind in sys.argv[2:] or len(sys.argv) == 2:
         test(f"MS-DOS FAT{kind}", megabytes)

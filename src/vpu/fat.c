@@ -39,7 +39,11 @@ static bool try_volume(uint32_t start)
         return false;
     uint32_t root_entries = get16(17);
     uint32_t total = get16(19) ? get16(19) : get32(32);
-    uint32_t fat_blocks = get16(22) ? get16(22) : get32(36);
+    /* As Linux does, not by the number of clusters: mkfs.vfat -F 32 makes FAT32 of any size. */
+    fat32 = !get16(22);
+    uint32_t fat_blocks = fat32 ? get32(36) : get16(22);
+    if (!fat_blocks)
+        return false;
     root_blocks = (root_entries * 32 + SD_BLOCK - 1) / SD_BLOCK;
     fat_start = start + reserved;
     root_start = fat_start + fats * fat_blocks;
@@ -47,9 +51,8 @@ static bool try_volume(uint32_t start)
     if (total <= data_start - start)
         return false;
     cluster_count = (total - (data_start - start)) / cluster_blocks;
-    if (cluster_count < 4085)
+    if (!fat32 && cluster_count < 4085)
         return false;                           /* FAT12: too small for any SD card */
-    fat32 = cluster_count >= 65525;
     root_cluster = fat32 ? get32(44) : 0;
     fw_log("fat: FAT%u at block %u\n", fat32 ? 32 : 16, (unsigned)start);
     return true;

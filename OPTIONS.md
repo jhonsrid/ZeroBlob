@@ -62,7 +62,8 @@ To try and be vaguely compatible with the existing firmware, this is all the opt
 |--|--|--|
 | `arm_freq` | Yes | Up to 1000, the default |
 | `core_freq` | Yes | 250 to 400, the default. It doesn't change while running |
-| `arm_freq_min`, `force_turbo`, `initial_turbo`, `over_voltage` | Yes | They only matter with `arm_freq` above 700. `over_voltage` up to 6 |
+| `arm_freq_min`, `force_turbo`, `initial_turbo` | Yes | |
+| `over_voltage` | Yes | Up to 6, the default. Only used with `arm_freq` above 700 or `core_freq` above 250, and then the voltage stays there |
 | `temp_limit` | Yes |  |
 | `gpu_freq`, `h264_freq`, `isp_freq`, `v3d_freq`, `sdram_freq` | No | RAM is always at 398 MHz |
 | `gpu_freq_min`, `core_freq_min`, `h264_freq_min`, `isp_freq_min`, `v3d_freq_min`, `sdram_freq_min`, `over_voltage_min`, `core_freq_fixed` | No | Only the ARM changes speed while it's running |

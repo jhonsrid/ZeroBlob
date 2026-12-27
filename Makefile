@@ -1,10 +1,12 @@
-#   make            build/bootcode.bin (needs tools/build-toolchain.sh)
+#   make            build/bootcode.bin, and a copy of it here (needs tools/build-toolchain.sh)
 #   make test       our own code, on this computer (macOS)
 #   make build/speedtest.bin   to use as bootcode.bin: what makes drawing slow? (needs arm-none-eabi-gcc)
 #   make clean
 
 .PHONY: all test clean
+# Every time, even if it's older: git may have put back another one since.
 all: build/bootcode.bin
+	cp $< bootcode.bin
 
 VPU         := toolchain/bin/vc4-elf-
 VPU_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-common \

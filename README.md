@@ -14,7 +14,7 @@ Only tried one screen, your mileage for HDMI may vary.
 
 
 ## Trying bootcode.bin
-There's a ready-built `bootcode.bin` at the top level of the repo. (When building your own, that's created in `build/bootcode.bin`).
+There's a ready-built `bootcode.bin` at the top level of the repo. (`make` replaces it with your own, from `build/bootcode.bin`).
 
 To try it, put `bootcode.bin` on an existing OS's SD card in place of Broadcom's.
 
@@ -76,7 +76,6 @@ This firmware reports on the serial port (pin 8, 115200 baud) and the green LED:
 | `tools/check-3d.py` | Run on a Pi, in Linux: does OpenGL use the 3D core? |
 | `tests/` | `make test` tests our code on a Mac. `qemu-linux.sh` tries Linux with a device tree in QEMU |
 | `OPTIONS.md` | Every `config.txt` option, and whether it works |
-| `PLAN.md` | The plan for running Linux, with `config.txt` |
 
 ## Licence
 
