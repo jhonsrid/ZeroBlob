@@ -27,7 +27,9 @@ VPU_OBJS    := $(call vpu_objs,$(sort $(STAGE1) $(STAGE2))) $(STAGE2_SHARED) $(T
 vpu_link     = $(VPU)gcc -nostdlib -Wl,--gc-sections -T $(filter %.ld,$^) $(filter %.o,$^) -lgcc -o $@
 
 $(THIRD_PARTY_OBJS): VPU_CFLAGS += -Os -w
+# The date of the build, so it's compiled again whenever anything else in the firmware changes.
 build/vpu-obj/src/vpu/mailbox.c.o: VPU_CFLAGS += -DFIRMWARE_DATE=$(shell date +%s)u
+build/vpu-obj/src/vpu/mailbox.c.o: $(wildcard src/*.[ch] src/vpu/* src/third_party/*/*)
 
 build/%.bin: build/%.elf
 	$(VPU)objcopy -O binary $< $@
