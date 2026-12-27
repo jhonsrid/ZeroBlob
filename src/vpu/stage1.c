@@ -51,7 +51,7 @@ void stage_main(uint32_t version)
     led(true);
     timer_init();
     uart_init();
-    fw_log("\n\nRPIZeroFirmware: processor %08x, reset status %08x\n", (unsigned)version,
+    fw_log("\n\nZeroBlob: processor %08x, reset status %08x\n", (unsigned)version,
            (unsigned)reg_read(PM_RSTS));
     stay_off();
     if (!core_fast())

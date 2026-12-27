@@ -1,4 +1,4 @@
-# RPIZeroFirmware
+# ZeroBlob
 
 Open firmware for the Raspberry Pi Zero (BCM2835). Aim was so I don't have to use Broadcom's closed source `bootcode.bin`, `start[_cd].elf` and `fixup[_cd].dat` files, because even the cut down files are annoyingly large. Supports HDMI and sound-over-HDMI.
 

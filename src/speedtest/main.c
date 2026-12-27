@@ -271,7 +271,7 @@ void stage_main(uint32_t version)
         fail(FAIL_SCREEN);
     copy_wait();
 
-    say("RPIZeroFirmware speed test 9: drawing. This takes about a minute.\n\n");
+    say("ZeroBlob speed test 9: drawing. This takes about a minute.\n\n");
     load_program();
     enum arm_result r = arm_start();
     if (r != ARM_OK || !in_program()) {
