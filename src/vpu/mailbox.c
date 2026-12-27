@@ -253,6 +253,10 @@ static int answer(uint32_t tag, volatile uint32_t *v, uint32_t words)
     return n == UNKNOWN ? screen_tag(tag, v, words) : n;
 }
 
+/* What an OS asks for in every frame: to show the other page, and wait for that. These aren't logged, as the
+ * serial port takes 4 ms for it, and the OS waits for that too: a quarter of its time. */
+static bool every_frame(uint32_t tag) { return tag == 0x00048009 || tag == 0x0004800E; }
+
 void property_message(volatile uint32_t *m, uint32_t max)
 {
     uint32_t size = m[0] / 4;
@@ -269,12 +273,15 @@ void property_message(volatile uint32_t *m, uint32_t max)
             return;
         }
         int n = answer(m[at], &m[at + 3], words);
-        fw_log("mailbox: tag %08x: ", (unsigned)m[at]);
+        bool log = n < 0 || !every_frame(m[at]);
+        if (log)
+            fw_log("mailbox: tag %08x: ", (unsigned)m[at]);
         if (n >= 0) {
             m[at + 2] = TAG_ANSWERED | (uint32_t)n;
-            for (uint32_t i = 0; i < (uint32_t)n / 4 && i < 8; i++)
+            for (uint32_t i = 0; log && i < (uint32_t)n / 4 && i < 8; i++)
                 fw_log("%08x ", (unsigned)m[at + 3 + i]);
-            fw_log("\n");
+            if (log)
+                fw_log("\n");
         } else {
             fw_log(n == UNKNOWN ? "not known\n" : "it didn't work\n");
             /* As Broadcom's does: it stops there. */

@@ -19,6 +19,7 @@ struct boot {
     char command_line[COMMAND_LINE];
 };
 extern struct boot boot;
+extern const char *boot_config_name;      /* "config.txt", unless this is a trial: see trial.h */
 
 /* Read config.txt, if there is one. */
 struct config_board;

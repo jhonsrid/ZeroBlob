@@ -93,6 +93,20 @@ unsigned edid_read(uint8_t edid[2 * EDID_BLOCK])
     return blocks;
 }
 
+unsigned edid_check(const uint8_t *e, uint32_t length)
+{
+    unsigned blocks = 0;
+    while (blocks < 2 && (blocks + 1) * EDID_BLOCK <= length) {
+        uint8_t sum = 0;
+        for (uint32_t i = 0; i < EDID_BLOCK; i++)
+            sum = (uint8_t)(sum + e[blocks * EDID_BLOCK + i]);
+        if (sum || !has_header(e) || (blocks && !e[126]))
+            break;
+        blocks++;
+    }
+    return blocks;
+}
+
 void edid_name(const uint8_t *e, unsigned blocks, char name[EDID_NAME])
 {
     uint32_t n = 0, maker = blocks ? (uint32_t)e[8] << 8 | e[9] : 0;
@@ -117,8 +131,12 @@ void edid_name(const uint8_t *e, unsigned blocks, char name[EDID_NAME])
 
 /* --- choosing --- */
 
+uint32_t edid_most_khz = HSM_KHZ;
+
 static bool usable(const struct video_mode *m)
 {
+    if (m->pixel_khz > edid_most_khz)
+        return false;
     uint32_t total = (uint32_t)(m->width + m->h_front + m->h_sync + m->h_back) *
                      (uint32_t)(m->height + m->v_front + m->v_sync + m->v_back);
     if (m->width < 640 || m->width > 1920 || m->width & 1 || m->height < 400 || m->height > 1200)

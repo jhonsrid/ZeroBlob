@@ -1,6 +1,6 @@
 #   make            build/bootcode.bin (needs tools/build-toolchain.sh)
 #   make test       our own code, on this computer (macOS)
-#   make build/speedtest.bin   to use as bootcode.bin: which speeds and voltages work? (needs arm-none-eabi-gcc)
+#   make build/speedtest.bin   to use as bootcode.bin: what makes drawing slow? (needs arm-none-eabi-gcc)
 #   make clean
 
 .PHONY: all test clean
@@ -12,8 +12,8 @@ VPU_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-common \
 VPU_COMMON  := start.S runtime.c led.c uart.c ramtest.c core.c
 STAGE1      := $(VPU_COMMON) stage1.c sdram.c stage2_image.S
 STAGE2      := $(VPU_COMMON) stage2.c cache.c sd.c fat.c arm.c mailbox.c power.c screen.c usb_phy.c edid.c \
-               temperature.c speed.c config.c boot.c chip.c gpio.c tree.c libc.c
-STAGE2_SHARED := $(patsubst %,build/vpu-obj/src/%.o,hdmi.c clocks.c scaler.c)
+               temperature.c speed.c config.c boot.c chip.c gpio.c tree.c libc.c display.c trial.c
+STAGE2_SHARED := $(patsubst %,build/vpu-obj/src/%.o,hdmi.c modes.c clocks.c scaler.c)
 # Other people's code, unchanged: optimised for size, and without what we don't use.
 THIRD_PARTY := $(patsubst %,src/third_party/%,libfdt/fdt.c libfdt/fdt_ro.c libfdt/fdt_rw.c libfdt/fdt_sw.c \
                libfdt/fdt_wip.c libfdt/fdt_strerror.c libfdt/fdt_empty_tree.c dtoverlay/dtoverlay.c)
@@ -38,9 +38,15 @@ build/stage2.elf: $(call vpu_objs,$(STAGE2)) $(STAGE2_SHARED) $(THIRD_PARTY_OBJS
 
 build/vpu-obj/src/vpu/stage2_image.S.o: build/stage2.bin
 
+# The second stage by itself, elsewhere in the RAM, for src/vpu/trial.h.
+build/trial.ld: src/vpu/stage2.ld Makefile
+	sed 's/0xDFFC0/0xDFF80/g; s/256K/224K/' $< > $@
+build/trial.elf: $(call vpu_objs,$(STAGE2)) $(STAGE2_SHARED) $(THIRD_PARTY_OBJS) build/trial.ld
+	$(vpu_link)
+
 # The speed test: the same, but for what the second stage does.
 ARM         ?= arm-none-eabi-
-SPEEDTEST   := $(filter-out stage2.c arm.c mailbox.c speed.c boot.c tree.c libc.c fat.c sd.c usb_phy.c gpio.c config.c chip.c,$(STAGE2)) chip.c
+SPEEDTEST   := $(filter-out stage2.c arm.c mailbox.c speed.c boot.c tree.c libc.c fat.c sd.c usb_phy.c gpio.c config.c display.c trial.c chip.c,$(STAGE2)) chip.c
 SPEEDTEST_OWN := $(patsubst %,build/vpu-obj/src/speedtest/%.o,main.c arm_image.S)
 build/speedtest-arm.elf: $(addprefix src/speedtest/,arm_main.c arm.ld shared.h work.h)
 	@mkdir -p $(@D)
@@ -69,9 +75,13 @@ build/tests/%: tests/%.c $(wildcard src/vpu/*.[ch]) tests/host/hw.h
 	$(HOST_CC) $< $(HOST_SOURCES_$*) -o $@
 HOST_SOURCES_fat_tool  := src/vpu/fat.c
 HOST_SOURCES_test_sd   := src/vpu/sd.c
+HOST_SOURCES_test_chip := src/vpu/chip.c
 HOST_SOURCES_test_speed := $(addprefix src/vpu/,speed.c arm.c core.c config.c)
-HOST_SOURCES_boot_tool := $(addprefix src/vpu/,fat.c config.c boot.c gpio.c tree.c)
-build/tests/boot_tool build/tests/boot_tool_own_libc: HOST_CC += $(THIRD_PARTY_INCLUDE)
+HOST_SOURCES_boot_tool := $(addprefix src/vpu/,fat.c config.c boot.c gpio.c tree.c display.c) src/modes.c
+HOST_SOURCES_test_display := $(addprefix src/vpu/,display.c config.c edid.c) src/modes.c
+build/tests/boot_tool build/tests/boot_tool_own_libc: HOST_CC += -Isrc -I$(CURDIR)/src $(THIRD_PARTY_INCLUDE)
+build/tests/test_display: HOST_CC += -Isrc
+build/tests/test_display build/tests/boot_tool: src/modes.c src/hdmi.h
 # Our own code gets every warning, and other people's none.
 build/tests/boot_tool: build/tests/third_party.a
 build/tests/boot_tool: HOST_SOURCES_boot_tool += build/tests/third_party.a
@@ -81,7 +91,7 @@ build/tests/third_party.a: $(THIRD_PARTY)
 	ar rcs $@ $(@D)/third_party/*.o
 # The same with src/vpu/libc.c, and its malloc, which is what the Zero has.
 OWN_LIBC := -DOWN_LIBC -include $(CURDIR)/tests/host/own_libc.h -I$(CURDIR)/src/third_party/include
-OWN_SOURCES := $(addprefix src/vpu/,fat.c config.c boot.c gpio.c tree.c libc.c)
+OWN_SOURCES := $(addprefix src/vpu/,fat.c config.c boot.c gpio.c tree.c libc.c display.c) src/modes.c
 build/tests/boot_tool_own_libc: tests/boot_tool.c $(OWN_SOURCES) $(THIRD_PARTY) $(wildcard src/vpu/*.h tests/host/*.h src/third_party/*/*.h)
 	@mkdir -p $(@D)/own
 	$(HOST_CC) -DOWN_LIBC -c tests/boot_tool.c -o $(@D)/own/boot_tool.o
@@ -101,7 +111,7 @@ build/tests/test_speed: HOST_CC += -Wno-int-to-pointer-cast
 build/tests/test_arm: HOST_CC := $(filter-out -fsanitize=%,$(HOST_CC))
 
 # They don't depend on each other, so they all run at once.
-TESTS := test-sd test-fat16 test-fat32 test-boot test-arm test-libc test-mailbox test-display-power test-speed test-speedtest test-tree-small test-tree-real
+TESTS := test-sd test-fat16 test-fat32 test-boot test-arm test-libc test-mailbox test-options test-chip test-log test-display test-display-power test-speed test-speedtest test-tree-small test-tree-real
 .PHONY: $(TESTS)
 test:
 	@$(MAKE) --no-print-directory -j$(words $(TESTS)) $(TESTS)
@@ -115,7 +125,15 @@ test-boot: build/tests/boot_tool
 	@python3 tests/test_boot.py $<
 test-display-power: build/tests/test_display_power
 	$<
+test-options:
+	@python3 tests/test_options.py
+test-display: build/tests/test_display
+	@$<
 test-speedtest: build/tests/test_speedtest
+	@$<
+test-log: build/tests/test_log
+	@python3 tests/test_log.py
+test-chip: build/tests/test_chip
 	@$<
 test-speed: build/tests/test_speed
 	@$<

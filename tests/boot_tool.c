@@ -13,11 +13,15 @@
 #include "cache.h"
 #include "chip.h"
 #include "config.h"
+#include "display.h"
+#include "edid.h"
 #include "fat.h"
 #include "gpio.h"
 #include "heap.h"
 #include "hw.h"
 #include "led.h"
+#include "hdmi.h"
+#include "screen.h"
 #include "sd.h"
 #include "sdram.h"
 #include "tree.h"
@@ -63,6 +67,7 @@ bool cache_flush(void) { return true; }
 void fail(enum failure why) { fprintf(stderr, "fail %d\n", why); abort(); }
 void fail_at(enum failure why, unsigned a, unsigned b) { fprintf(stderr, "fail %d %u %u\n", why, a, b); abort(); }
 uint32_t chip_serial(void) { return 0x12345678; }
+bool chip_fault(uint32_t *why) { (void)why; return false; }
 uint32_t chip_revision(void) { return 0x900093; }
 uint32_t chip_revision_more(void) { return 0; }
 #ifndef OWN_LIBC                            /* this computer's malloc finds more mistakes */
@@ -70,6 +75,10 @@ void heap_init(void *start, uint32_t size) { (void)start; (void)size; }
 uint32_t heap_mark(void) { return 0; }
 void heap_release(uint32_t mark) { (void)mark; }
 #endif
+
+struct hdmi_format hdmi_format;
+void screen_want(const struct screen_wants *w) { (void)w; }
+unsigned edid_check(const uint8_t *e, uint32_t length) { (void)e; return length >= 128; }
 
 static uint32_t otp(uint32_t row) { return row == 1 ? 6 : 0; }
 static bool pin(uint32_t p) { return p == 4; }
@@ -92,6 +101,7 @@ int main(int argc, char **argv)
         .customer_otp = otp, .pin = pin, .screen_name = screen, .file = boot_text_file,
     };
     boot_configure(&board);
+    display_configure();
     printf("config %d\narm %u\ngpu %08x\n", boot_has_config(), boot.arm_size >> 20, boot.gpu_start);
     const char *t;
     for (uint32_t at = 0; (t = config_each("gpio", &at)); )

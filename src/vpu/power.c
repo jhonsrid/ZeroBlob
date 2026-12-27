@@ -147,6 +147,7 @@ bool v3d_power(bool on)
 {
     if (on == v3d_on)
         return true;
+    fw_log("power: 3D %s\n", on ? "on" : "off");
     if (on) {
         v3d_on = v3d_start();
         if (!v3d_on)

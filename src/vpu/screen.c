@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "screen.h"
+#include "uart.h"
 #include "arm.h"
 #include "boot.h"
 #include "clocks.h"
@@ -13,7 +14,7 @@
 
 /* The framebuffer has all of the GPU's memory but our own. */
 #define FB_ADDRESS      boot.gpu_start
-#define FB_SPACE        (RAM_SIZE - boot.gpu_start - STAGE2_SPACE)
+#define FB_SPACE        (LOG_ADDRESS - boot.gpu_start)
 
 /* What Broadcom's firmware calls them: from the top bit of RGB565, and the first byte of the other. */
 #define ORDER_RGB       1u
@@ -79,11 +80,24 @@ static unsigned edid_blocks;
 
 const uint8_t *screen_edid(uint32_t block) { return block < edid_blocks ? edid + block * EDID_BLOCK : 0; }
 
+static struct screen_wants wants;
+void screen_want(const struct screen_wants *w)
+{
+    wants = *w;
+    edid_most_khz = w->most_khz;
+}
+
 enum screen_problem screen_on(bool splash)
 {
+    if (wants.off) {                        /* but the OS's other devices need this */
+        fw_log("screen: off\n");
+        return peripheral_pll_on() ? 0 : SCREEN_NO_PLL;
+    }
     progress = 10;
-    edid_blocks = edid_read(edid);
-    mode = edid_choose(edid, edid_blocks);
+    edid_blocks = wants.no_edid ? 0 : wants.edid ? wants.edid_blocks : edid_read(edid);
+    for (uint32_t i = 0; wants.edid && i < edid_blocks * EDID_BLOCK; i++)
+        edid[i] = wants.edid[i];
+    mode = wants.mode ? wants.mode : edid_choose(edid, edid_blocks);
     if (!mode)
         mode = video_mode_find(1080);
     fw_log("screen: %s, %ux%u, %u kHz\n", mode->name, mode->width, mode->height,
@@ -161,7 +175,10 @@ static bool allocate(void)
 
 bool screen_for_linux(bool splash, uint32_t depth, struct surface *s)
 {
-    uint32_t w = mode->width, h = mode->height;
+    if (!mode)
+        return false;
+    uint32_t w = clamp(wants.width ? wants.width : mode->width, 16, mode->width) & ~1u;
+    uint32_t h = clamp(wants.height ? wants.height : mode->height, 16, mode->height);
     wanted = (struct layout){ w, h, w, h, 0, 0, depth };
     if (h > FB_SPACE / pitch(&wanted))
         wanted.depth = 16;

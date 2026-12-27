@@ -15,6 +15,10 @@
 #define PASSWORD            0x5A000000u
 #define A2W_SMPS_A_VOLTS    0x7E1022A0      /* 5 bits, signed: steps of 25 mV */
 #define   VOLTS_MASK            0x1Fu
+/* Part of the same regulator, or of one beside it: nothing says what the bits do. These are what Broadcom's
+ * firmware has. With what's there from power on (0x600 and 0x400), the ARM stops above about 950 MHz, whatever
+ * the voltage; and so it does under Broadcom's firmware, if they're changed back. */
+#define A2W_SMPS_CTLC0      0x7E1020C0      /* and 1 to 3 after it */
 /* What to add to it for the steps above 1.2 V that over_voltage counts in. */
 #define TO_OVER_VOLTAGE     1
 /* Never more than this, whatever config.txt says: it's what Broadcom's firmware uses on a Zero. More
@@ -23,7 +27,7 @@
 
 #define MHZ                 1000000u
 #define MOST_ARM_MHZ        1000
-/* Not Broadcom's 1000 yet: Linux doesn't start at that. See PLAN.md. */
+/* Not Broadcom's 1000 yet: that works, but hasn't been tried with a whole Linux system. See PLAN.md. */
 #define USUAL_ARM_MHZ       700
 #define LEAST_ARM_MHZ       300             /* the PLL can't go slower */
 #define HOT_ARM_HZ          (ARM_START_HZ / 2)
@@ -46,6 +50,22 @@ static int32_t volts(void)
 {
     uint32_t v = reg_read(A2W_SMPS_A_VOLTS) & VOLTS_MASK;
     return v & 0x10 ? (int32_t)v - 32 : (int32_t)v;
+}
+
+/* Before the voltage goes up, with the ARM off: changing this under load stops it. From 3 down to 0, as for the
+ * PLLs' groups. False if they don't take it. */
+static bool prepare_regulator(void)
+{
+    static const uint32_t c[4] = { 0, 0, 0x610, 0x40 };
+    for (uint32_t i = 4; i--; )
+        reg_write(A2W_SMPS_CTLC0 + i * 4, PASSWORD | c[i]);
+    wait_us(2000);
+    for (uint32_t i = 0; i < 4; i++)
+        if ((reg_read(A2W_SMPS_CTLC0 + i * 4) & 0xFFFFFF) != c[i]) {
+            fw_log("speed: the regulator's settings didn't change\n");
+            return false;
+        }
+    return true;
 }
 
 /* Only while the ARM is off, to be careful: one thing fewer that changes under it. One step at a time. False if the register doesn't take it. */
@@ -117,7 +137,7 @@ void speed_init(void)
     uint32_t core = mhz_option("core_freq", CORE_START_HZ / MHZ, CORE_START_HZ / MHZ, CORE_MOST_HZ / MHZ);
     /* What it starts with is enough for the usual speeds. For more, it's raised now and stays there. */
     if (most > ARM_START_HZ || core != CORE_START_HZ) {
-        if (!set_volts(volts_high)) {
+        if (!prepare_regulator() || !set_volts(volts_high)) {
             core = CORE_START_HZ;
             most = most < ARM_START_HZ ? most : ARM_START_HZ;
             least = least < most ? least : most;

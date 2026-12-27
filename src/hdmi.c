@@ -82,32 +82,6 @@
 #define A2W_HDMI_CTL0       0x7E102080      /* the PHY's drive settings; and 1 to 3 after it */
 #define A2W_PASSWORD        0x5A000000u
 
-/* Timing from CEA-861, and for those without a number (the last), VESA's DMT. */
-const struct video_mode video_modes[] = {
-    { "1920x1080", 148500, 1920, 88, 44, 148, 1080, 4, 5, 36, true, true, 16 },
-    { "1280x720", 74250, 1280, 110, 40, 220, 720, 5, 5, 20, true, true, 4 },
-    { "640x480", 25200, 640, 16, 96, 48, 480, 10, 2, 33, false, false, 1 },
-    { "1280x1024", 108000, 1280, 48, 112, 248, 1024, 1, 3, 38, true, true, 0 },
-    { "1024x768", 65000, 1024, 24, 136, 160, 768, 3, 6, 29, false, false, 0 },
-    { "800x600", 40000, 800, 40, 128, 88, 600, 1, 4, 23, true, true, 0 },
-};
-const unsigned video_mode_count = sizeof video_modes / sizeof video_modes[0];
-
-const struct video_mode *video_mode_find(uint32_t height)
-{
-    for (unsigned i = 0; i < video_mode_count; i++)
-        if (video_modes[i].height == height)
-            return &video_modes[i];
-    return 0;
-}
-
-uint32_t video_mode_hz(const struct video_mode *m)
-{
-    uint32_t total = (uint32_t)(m->width + m->h_front + m->h_sync + m->h_back) *
-                     (uint32_t)(m->height + m->v_front + m->v_sync + m->v_back);
-    return (m->pixel_khz * 1000 + total / 2) / total;
-}
-
 /* --- the pixel valve --- */
 
 static void pixel_valve_reset(void)
@@ -136,14 +110,23 @@ static void pixel_valve_setup(const struct video_mode *m)
 
 /* --- the encoder --- */
 
+/* How long the resets and enables below get to take effect, in microseconds. With none, and the core faster than
+ * 250 MHz, the GPU's processor usually stopped for ever at its next read of one of these registers. With it only
+ * after M_CTL_ENABLE, it still did after about 1 start in 350; with all of them, never in 3120 (at 400 MHz). */
+#define SETTLE_US           10
+
 static void encoder_reset(void)
 {
     reg_write(HD_M_CTL, M_CTL_SW_RST);
-    wait_us(1);
+    wait_us(SETTLE_US);
     reg_write(HD_M_CTL, 0);
+    wait_us(SETTLE_US);
     reg_write(HD_M_CTL, M_CTL_ENABLE);
+    wait_us(SETTLE_US);
     reg_write(HDMI_SW_RESET, 3);            /* the core, and format detection */
+    wait_us(SETTLE_US);
     reg_write(HDMI_SW_RESET, 0);
+    wait_us(SETTLE_US);
 }
 
 void hdmi_phy_drive(void)
@@ -158,7 +141,9 @@ static void phy_setup(void)
 {
     hdmi_phy_drive();
     reg_write(HDMI_PHY_RESET, 0xFu << 16);
+    wait_us(SETTLE_US);
     reg_write(HDMI_PHY_RESET, 0);
+    wait_us(SETTLE_US);
     reg_clear(HDMI_PHY_CTL_0, PHY_RNG_PWRDN);
 }
 
@@ -175,14 +160,21 @@ static void encoder_timing(const struct video_mode *m)
     reg_clear(HDMI_MISC_CONTROL, MISC_PIXEL_REPEAT);
 }
 
+struct hdmi_format hdmi_format;
+
 /* Screens take TV modes (those with a number, but for 1) to have black at 16 and white at 235. */
+static bool limited(const struct video_mode *m)
+{
+    return hdmi_format.colours ? hdmi_format.colours == HDMI_COLOURS_LIMITED : m->vic > 1 && !hdmi_format.dvi;
+}
+
 static void encoder_colours(const struct video_mode *m)
 {
     static const uint32_t squeeze[6] = {
         0x00000000, 0x010006E0, 0x06E00000, 0x01000000, 0x000006E0, 0x01000000,
     };
     uint32_t ctl = CSC_CTL_ORDER_BGR;
-    if (m->vic > 1) {
+    if (limited(m)) {
         ctl |= CSC_CTL_ENABLE | CSC_CTL_RGB2YCC | CSC_CTL_CUSTOM;
         for (uint32_t i = 0; i < 6; i++)
             reg_write(HD_CSC_12_11 + i * 4, squeeze[i]);
@@ -209,12 +201,15 @@ static bool send_infoframes(const struct video_mode *m)
     /* Packets are stored 7 bytes to every two words: 3, then 4. */
     uint32_t type = 0x82, version = 2, length = 13;
     uint32_t b1 = 0x10;                         /* RGB; the picture's shape is given */
-    uint32_t shape = m->width * 9u == m->height * 16u ? 0x20 : m->width * 3u == m->height * 4u ? 0x10 : 0;
-    uint32_t b2 = 0x08 | shape | (m->vic > 1 ? 0x80 : m->vic ? 0x40 : 0);   /* HD colours, or SD */
-    uint32_t sum = type + version + length + b1 + b2 + m->vic;
+    /* Modes 720 across don't have square pixels, so there it depends on the number. */
+    uint32_t shape = m->vic == 2 || m->vic == 17 ? 0x10 : m->vic == 3 || m->vic == 18 ? 0x20 : m->width * 9u == m->height * 16u ? 0x20 : m->width * 3u == m->height * 4u ? 0x10 : 0;
+    uint32_t b2 = 0x08 | shape | (!m->vic ? 0 : m->height >= 720 ? 0x80 : 0x40);     /* HD colours, or SD */
+    /* If it's not what the screen would expect of this mode, it's told. */
+    uint32_t b3 = !hdmi_format.colours ? 0 : hdmi_format.colours == HDMI_COLOURS_LIMITED ? 0x04 : 0x08;
+    uint32_t sum = type + version + length + b1 + b2 + b3 + m->vic;
     uint32_t checksum = (0x100 - (sum & 0xFF)) & 0xFF;
     const uint32_t avi[PACKET_WORDS] = {
-        type | version << 8 | length << 16, checksum | b1 << 8 | b2 << 16, m->vic,
+        type | version << 8 | length << 16, checksum | b1 << 8 | b2 << 16 | b3 << 24, m->vic,
     };
     /* "Clear AVMUTE": show the picture and play the sound. */
     const uint32_t control[PACKET_WORDS] = { 3, 0x10, 0, 0x10, 0, 0x10, 0, 0x10, 0 };
@@ -304,6 +299,14 @@ bool hdmi_on(enum hdmi_depth depth, const struct video_mode *m, const struct sur
                           VID_CTL_CLRRGB | VID_CTL_BLANK_INSERT |
                           (m->v_positive ? 0 : VID_CTL_VSYNC_LOW) |
                           (m->h_positive ? 0 : VID_CTL_HSYNC_LOW));
+    if (hdmi_format.dvi) {
+        reg_clear(HDMI_RAM_PACKET_CONFIG, RAM_PACKET_ENABLE);
+        reg_clear(HDMI_SCHEDULER, SCHEDULER_MODE_HDMI);
+        bool stopped = reg_wait(HDMI_SCHEDULER, SCHEDULER_HDMI_ACTIVE, 0, 1000000);
+        if (!stopped)
+            fw_log("hdmi: DVI mode didn't start (scheduler %08x)\n", (unsigned)reg_read(HDMI_SCHEDULER));
+        return recenter_fifo() && stopped;
+    }
     reg_set(HDMI_RAM_PACKET_CONFIG, RAM_PACKET_ENABLE);
     reg_set(HDMI_SCHEDULER, SCHEDULER_MODE_HDMI);
     bool ok = reg_wait(HDMI_SCHEDULER, SCHEDULER_HDMI_ACTIVE, SCHEDULER_HDMI_ACTIVE, 1000000);

@@ -16,6 +16,19 @@ enum screen_problem {
 };
 enum screen_problem screen_on(bool splash);
 
+/* What config.txt says, before screen_on. All 0 but for most_khz is as without it. */
+struct video_mode;
+struct screen_wants {
+    const struct video_mode *mode;          /* this one, whatever the screen says */
+    const uint8_t *edid;                    /* what it says, in place of asking it */
+    unsigned edid_blocks;
+    bool no_edid;                           /* don't ask it */
+    bool off;                               /* there's no screen: then there's no framebuffer either */
+    uint32_t most_khz;                      /* the fastest pixel clock to choose */
+    uint32_t width, height;                 /* Linux's framebuffer, stretched to fill the screen; or 0 */
+};
+void screen_want(const struct screen_wants *w);
+
 /* Give Linux a framebuffer from the start, as big as the screen and with this many bits to a pixel if
  * there's room. After screen_on. */
 struct surface;

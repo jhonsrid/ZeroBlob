@@ -13,6 +13,11 @@
  * there is one. Returns how many it got. */
 unsigned edid_read(uint8_t edid[2 * EDID_BLOCK]);
 
+/* The same for one from elsewhere, of this length: how many blocks are good? */
+unsigned edid_check(const uint8_t *edid, uint32_t length);
+
+/* No mode with a faster pixel clock than this is chosen. */
+extern uint32_t edid_most_khz;
 /* The mode it prefers, if we can make it; or else the biggest that it lists and we can. */
 const struct video_mode *edid_choose(const uint8_t *edid, unsigned blocks);
 

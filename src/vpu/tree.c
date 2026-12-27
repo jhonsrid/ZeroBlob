@@ -12,6 +12,7 @@
 #include "boot.h"
 #include "chip.h"
 #include "config.h"
+#include "display.h"
 #include "fat.h"
 #include "heap.h"
 #include "hw.h"
@@ -244,9 +245,9 @@ static void add_command_line(uint32_t serial)
     /* A USB network adapter with no address of its own gets this one. */
     length += (uint32_t)snprintf(line + length, most - length,
                                  "smsc95xx.macaddr=B8:27:EB:%02X:%02X:%02X vc_mem.mem_base=0x%x "
-                                 "vc_mem.mem_size=0x%x ", (unsigned)(serial >> 16 & 0xFF),
+                                 "vc_mem.mem_size=0x%x %s", (unsigned)(serial >> 16 & 0xFF),
                                  (unsigned)(serial >> 8 & 0xFF), (unsigned)(serial & 0xFF),
-                                 (unsigned)boot.gpu_start, (unsigned)RAM_SIZE);
+                                 (unsigned)boot.gpu_start, (unsigned)RAM_SIZE, display_for_linux());
     static const char from[] = "console=serial0";
     for (const char *s = boot.command_line; *s && length < most - 32; ) {
         bool word = s == boot.command_line || s[-1] == ' ';
@@ -285,6 +286,10 @@ static void describe_board(void)
     SET("/axi/vc_mem", "reg", boot.gpu_start, RAM_SIZE, 0x40000000);
     SET("/system", "linux,revision", revision);
     SET("/system", "linux,serial", 0, serial);
+    /* To see from Linux: xxd /proc/device-tree/chosen/serial-fault */
+    uint32_t why[CHIP_FAULT];
+    if (chip_fault(why))
+        SET("/chosen", "serial-fault", why[0], why[1], why[2], why[3]);
 
     const char *os_prefix = config_text("os_prefix"), *prefix = config_text("overlay_prefix");
     set_text("/chosen", "os_prefix", os_prefix ? os_prefix : "");

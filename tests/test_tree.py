@@ -106,6 +106,9 @@ def small(tmp):
     expect("dtparam=a=on\ndtparam=a=off", a='"disabled"')
     expect("dtparam=i2c_arm=on", i2c='"okay"')
     expect("dtparam=i2c,nonsense=1,speed=fast,a", ["no parameter nonsense", "speed=fast"], i2c='"okay"', a='"okay"')
+    # The screen's mode, for Linux.
+    expect("hdmi_group=1\nhdmi_mode=4", args=f'"base {ours % 0x1f000000}video=HDMI-A-1:1280x720M@60 {line}"')
+    expect("hdmi_group=1\nhdmi_mode=4\ndisable_fw_kms_setup=1", args=f'"base {ours % 0x1f000000}{line}"')
     # Overlays, and whose parameters they are.
     expect("dtoverlay=one", one="<0x01>", text='"none"', extra=None)
     expect("dtoverlay=one,one=2,text=hello,extra", one="<0x02>", text='"hello"', extra="")

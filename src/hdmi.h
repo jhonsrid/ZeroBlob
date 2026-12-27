@@ -20,8 +20,19 @@ extern const struct video_mode video_modes[];
 extern const unsigned video_mode_count;
 /* By height; NULL if there isn't one. */
 const struct video_mode *video_mode_find(uint32_t height);
+/* By config.txt's hdmi_group (1 for TVs, 2 for monitors) and hdmi_mode; NULL if we can't make it. */
+const struct video_mode *video_mode_number(uint32_t group, uint32_t number);
+/* Can the clocks and registers do it? */
+bool video_mode_possible(const struct video_mode *m);
 /* To the nearest one a second. */
 uint32_t video_mode_hz(const struct video_mode *m);
+
+/* How to send the picture, from the next hdmi_on. All 0 is as the mode usually is. */
+struct hdmi_format {
+    bool dvi;                       /* no infoframes, nor sound */
+    enum { HDMI_COLOURS_USUAL, HDMI_COLOURS_LIMITED, HDMI_COLOURS_FULL } colours;   /* 16 to 235, or 0 to 255 */
+};
+extern struct hdmi_format hdmi_format;
 
 /* How much to turn off, or on again. Each includes the ones before it. */
 enum hdmi_depth {
@@ -31,7 +42,7 @@ enum hdmi_depth {
 };
 
 void hdmi_off(enum hdmi_depth depth);
-/* Show `s`, in HDMI mode (so that it can carry sound), after hdmi_off to the same depth (or
+/* Show `s`, in HDMI mode (so that it can carry sound) unless hdmi_format says DVI, after hdmi_off to the same depth (or
  * from power on, with HDMI_POWER). False if something didn't respond, after logging what. */
 bool hdmi_on(enum hdmi_depth depth, const struct video_mode *mode, const struct surface *s);
 

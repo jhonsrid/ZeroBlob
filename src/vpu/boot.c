@@ -30,6 +30,7 @@
 #define MOST_PATH       256u
 
 struct boot boot;
+const char *boot_config_name = "config.txt";
 static bool has_config;
 static uint32_t text_files;
 static uint32_t files_end;                  /* where files have to end: TOP_SPACE, or more */
@@ -110,7 +111,7 @@ void boot_configure(const struct config_board *board)
     uint32_t length = 0;
     struct fat_file file;
     text_files = 0;
-    const char *text = fat_open("config.txt", &file) ? boot_text_file("config.txt", &length) : 0;
+    const char *text = fat_open(boot_config_name, &file) ? boot_text_file(boot_config_name, &length) : 0;
     has_config = text != 0;
     config_parse(text ? text : "", length, board);
     divide_memory();

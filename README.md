@@ -2,17 +2,15 @@
 
 Open firmware for the Raspberry Pi Zero (BCM2835).
 
-Writte just so I didn't have to use Broadcom's closed source `bootcode.bin`,
-`start[_cd].elf` and `fixup[_cd].dat` files. Originally only for `RPIZeroMonitor` OS, but boots Linux now too, and provides HDMI and sound over HDMI support.
+Written just so I didn't have to use Broadcom's closed source `bootcode.bin`,
+`start[_cd].elf` and `fixup[_cd].dat` files, because even the cut down files are annoyingly large.
 
-Code is mostly either from Linux (HDMI, scaler and clock code), or rpi-open-firmware and lk-overlay (RAM, core clock and ARM start-up code).
+Boots `RPIZeroMonitor` OS and Linux too. Provides HDMI and sound-over-HDMI.
 
-## Limitations
-It can only drive the CPU at 700mhz and core clock at default speed, (unclear why 1ghz isn't stable)
+Code is mostly either from Linux (for the HDMI, scaler and clock code), and rpi-open-firmware and lk-overlay (RAM, core clock and ARM start-up code).
 
 ## Not tested
-Not tested serial output
-Only tried one screen
+Only tried one screen, your mileage for HDMI may vary
 
 ## Building
 Only built on MacOS, but I would expect Linux should be easy enough to work out.
@@ -57,19 +55,22 @@ To try it, put `bootcode.bin` on an existing OS's SD card in place of Broadcom's
 | `src/hw.h` | Register access and timing |
 | `src/clocks.c` | HDMI's power, HSM clock and pixel clock (PLLH) |
 | `src/scaler.c` | The scaler (HVS), which reads the framebuffer |
-| `src/hdmi.c` | Screen timing, the HDMI encoder and infoframes |
+| `src/hdmi.c`, `modes.c` | The HDMI encoder and infoframes, and the timing of standard screen modes |
 | `src/vpu/stage1.c` | The first stage, in the L2 cache: core clock and RAM |
 | `src/vpu/stage2.c` | The second, at the top of the RAM: SD card, kernel, screen, ARM, then the mailbox |
-| `src/vpu/screen.c`, `edid.c` | The framebuffer, and choosing the screen's mode |
+| `src/vpu/screen.c`, `edid.c`, `display.c` | The framebuffer, and choosing the screen's mode, with `config.txt`'s HDMI options |
 | `src/vpu/power.c`, `usb_phy.c` | Power for USB and HDMI, and the USB PHY |
 | `src/vpu/config.c`, `boot.c` | Reading `config.txt`, and loading what it says |
 | `src/vpu/tree.c`, `libc.c` | The device tree that Linux needs, with `dtoverlay` and `dtparam` |
 | `src/third_party/` | libfdt, and Raspberry Pi's own code for overlays, both unchanged |
 | `src/vpu/chip.c`, `gpio.c` | The board's serial number and revision, and the pins |
 | `src/vpu/speed.c`, `temperature.c` | The ARM's and core's speed and voltage, and slowing down when it's hot |
-| `src/speedtest/` | `make build/speedtest.bin`: use it as `bootcode.bin` to see which speeds and voltages work |
+| `src/speedtest/` | `make build/speedtest.bin`: use it as `bootcode.bin` to see what makes drawing slow |
 | `tools/capture-reference.py` | Run on a Pi with Broadcom's firmware: saves what it tells Linux, to compare with |
+| `tools/firmware-report.py` | Run on a Pi, in Linux: saves our firmware's own log, which it keeps in RAM, and more |
+| `tools/check-3d.py` | Run on a Pi, in Linux: does OpenGL use the 3D core? |
 | `tests/` | `make test` tests our code on a Mac. `qemu-linux.sh` tries Linux with a device tree in QEMU |
+| `OPTIONS.md` | Every `config.txt` option, and whether it works |
 | `PLAN.md` | The plan for running Linux, with `config.txt` |
 
 ## Licence

@@ -314,6 +314,10 @@ uint32_t arm_hz(void) { return speed; }
 
 unsigned arm_power_problem;
 
+/* How the ARM's writes are acknowledged, once it runs: C0_BRESP_MASK's bits. The steps below end with 0, as in
+ * rpi-open-firmware. Only the speed test changes this. */
+static uint32_t write_responses;
+
 /* Let it run. It stops at once, waiting for the bridge between its bus and ours; that has to be
  * stepped through these settings before it's opened. Nobody has written down why. */
 static void open_bridge(void)
@@ -333,6 +337,8 @@ static void open_bridge(void)
         reg_write(ARM_CONTROL0, (reg_read(ARM_CONTROL0) & ~C0_BRESP_MASK) | steps[i]);
         wait_us(30);
     }
+    if (write_responses)
+        reg_write(ARM_CONTROL0, (reg_read(ARM_CONTROL0) & ~C0_BRESP_MASK) | write_responses);
     set(PM_PROC, value(PM_PROC) | PM_ARM_RUN);
     wait_us(300);
     reg_clear(ARM_CONTROL1, C1_BRIDGE_STOP);
@@ -422,12 +428,13 @@ enum arm_result arm_start(void)
     reg_set(ARM_CONTROL0, C0_BRESP2 | C0_PROTECTION | C0_SIZE_1GB |
                           C0_ALL_PERIPHERALS | C0_PRIORITIES);
     reg_set(ARM_CONTROL1, C1_PERIPHERALS_ON);
+    /* Before its clock: with that running, and faster the more so, the power takes more current to come on. */
+    arm_power_problem = power_domain_on(PM_PROC, PM_ARM_RUN);
     if (!start_clock())
         return ARM_NO_CLOCK;
     if (first_speed != ARM_START_HZ)
         arm_speed(first_speed);
     keep_first_page();
-    arm_power_problem = power_domain_on(PM_PROC, PM_ARM_RUN);
     if (!run()) {
         /* Again with its RAM uncached, as in lk-overlay, to find out if that's why. */
         set(PM_PROC, value(PM_PROC) & ~PM_ARM_RUN);

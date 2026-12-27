@@ -21,6 +21,7 @@ uint32_t arm_ram = ARM_RAM, arm_measured_hz = 700001234;
 unsigned progress;
 static uint32_t speed = 1000000000;
 static bool sensor = true, logging;
+static unsigned logged;
 #define CHECK_LATER(x) do { if (!(x)) { printf("mailbox: line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static struct surface shown;
 static const struct video_mode hd = { .name = "1080p", .width = 1920, .height = 1080, .pixel_khz = 148500 };
@@ -28,6 +29,7 @@ static const struct video_mode hd = { .name = "1080p", .width = 1920, .height = 
 void fw_log(const char *fmt, ...)
 {
     va_list a;
+    logged++;
     va_start(a, fmt);
     if (logging)
         vprintf(fmt, a);
@@ -41,6 +43,7 @@ uint32_t chip_serial(void) { return 0x12345678; }
 uint32_t chip_revision(void) { return 0x900093; }
 uint32_t chip_customer_otp(uint32_t row) { return row + 100; }
 uint32_t core_hz = 250000000;
+uint32_t edid_most_khz;
 uint32_t v3d_hz(void) { return 250000000; }
 uint32_t arm_hz(void) { return speed; }
 uint32_t speed_least(void) { return 700000000; }
@@ -282,6 +285,13 @@ int main(void)
     CHECK(screen_for_linux(false, 32, &s) && s.width == 1280 && s.height == 720 && s.depth == 16 && !framebuffer[0]);
     boot.gpu_start = 496u << 20;
     CHECK(screen_for_linux(false, 32, &s) && s.width == 1920);
+    /* Changing pages is quick: the serial port has no part in it. */
+    uint32_t flip[] = { 0, 0, 0x48009, 8, 8, 0, 0, 0x4800E, 4, 4, 0, 0 };
+    flip[0] = sizeof flip;
+    logged = 0;
+    property_message(flip, 1024);
+    CHECK(flip[1] == MESSAGE_OK && flip[4] == (TAG_ANSWERED | 8) && flip[9] == (TAG_ANSWERED | 4) && !logged);
+    CHECK(ask(0x10005, 2, 0, 0) && logged);
     linux_asks();
     linux_takes_the_display();
     bad_messages();

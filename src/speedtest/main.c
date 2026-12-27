@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * In place of stage2.c, in build/speedtest.bin: which of the ways of changing the ARM's speed and voltage
- * work? The results are on the screen, as there may be no serial port. It needs nothing from the SD card
+ * In place of stage2.c, in build/speedtest.bin: what makes drawing slow? The ARM draws as RPIZeroMonitor's demo
+ * does, with one thing changed at a time. The results are on the screen, as there may be no serial port. It needs nothing from the SD card
  * and never starts an OS. What it does to the chip is within what Broadcom's firmware does.
  */
 #include <stdarg.h>
 #include "../vpu/arm.c"
+#include "core.h"
 #include "font.h"
 #include "ramtest.h"
 #include "runtime.h"
@@ -37,11 +38,11 @@ static void put(char c)
     }
     if (c < 32 || c > 126 || (line + 1) * 16 * SCALE > surface.height)
         return;
-    volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)surface.address;
+    volatile uint16_t *fb = (volatile uint16_t *)(uintptr_t)surface.address;
     for (uint32_t y = 0; y < 16 * SCALE; y++)
         for (uint32_t x = 0; x < 8 * SCALE; x++) {
             bool on = font[c - 32][y / SCALE] >> (7 - x / SCALE) & 1;
-            fb[(line * 16 * SCALE + y) * surface.pitch / 4 + column * 8 * SCALE + x] = on ? 0xFFFFFF : 0x000040;
+            fb[(line * 16 * SCALE + y) * surface.pitch / 2 + column * 8 * SCALE + x] = on ? 0xFFFF : 0x0008;
         }
     column++;
 }
@@ -107,6 +108,7 @@ static void set_volts(int32_t to)
 
 static volatile uint32_t *shared(void) { return RAM_POINTER(arm_ram, SHARED_ADDRESS); }
 
+static bool drawing;
 static void load_program(void)
 {
     extern const uint32_t test_program[], test_program_end[];
@@ -115,6 +117,9 @@ static void load_program(void)
         to[i] = test_program[i];
     for (uint32_t i = 0; i < SHARED_WORDS; i++)
         shared()[i] = 0;
+    /* It draws after what the screen shows. */
+    shared()[SHARED_PITCH] = surface.pitch;
+    shared()[SHARED_PAGE] = drawing ? (surface.address & 0x3FFFFFFF) + surface.pitch * surface.height : 0;
 }
 
 /* It's been told to go to our own program: does it get there, and once round it? */
@@ -154,26 +159,6 @@ static void stop_arm(void)
     hold_in_reset();
 }
 
-/* Let it run the start code: does floating point work? With gated, its clock is stopped as its reset ends, so
- * that all of it sees that at the same time. */
-static bool start_code(bool gated)
-{
-    stop_arm();
-    if (gated) {
-        reg_clear(ARM_CONTROL0, C0_BOOT_HIGH);
-        set(CM_ARMCTL, ARMCTL_PLLB);
-        wait_us(10);
-        set(PM_PROC, value(PM_PROC) | PM_ARM_RUN);
-        wait_us(10);
-        set(CM_ARMCTL, ARMCTL_PLLB | ARMCTL_ENABLE);
-        wait_us(10);
-    }
-    if (!run() || !marked(1))
-        return false;
-    read_speed();
-    return float_works();
-}
-
 /* As the firmware does it, and on to the program. */
 static bool start_again(void)
 {
@@ -186,34 +171,6 @@ static bool start_again(void)
     go_to_kernel();
     in_the_program = true;
     return true;
-}
-
-/* Does it carry on, with the right answers? */
-static bool works(uint32_t ms)
-{
-    uint32_t loops = shared()[SHARED_LOOPS], start = now_us(), moved = start;
-    while (now_us() - start < ms * 1000) {
-        uint32_t n = shared()[SHARED_LOOPS];
-        if (n != loops) {
-            loops = n;
-            moved = now_us();
-        }
-        if (shared()[SHARED_WRONG] || now_us() - moved > 500000)
-            return false;
-    }
-    return true;
-}
-
-static bool report(bool ok)
-{
-    if (ok)
-        say("OK, %u MHz measured, %u loops\n", (unsigned)(shared()[SHARED_KHZ] + 500) / 1000,
-            (unsigned)shared()[SHARED_LOOPS]);
-    else if (shared()[SHARED_WRONG])
-        say("WRONG ANSWERS: %u in %u loops\n", (unsigned)shared()[SHARED_WRONG], (unsigned)shared()[SHARED_LOOPS]);
-    else
-        say("STOPPED after %u loops\n", (unsigned)shared()[SHARED_LOOPS]);
-    return ok;
 }
 
 static void __attribute__((noreturn)) finished(const char *why)
@@ -229,14 +186,70 @@ static void __attribute__((noreturn)) finished(const char *why)
     }
 }
 
-static void count_float(const char *name, bool gated)
+/* --- what may make a difference --- */
+
+/* 1: wait for the ARM's next request as mailbox.c does: this reads the same register all the time, and its
+ * instructions come from the RAM, past the caches. */
+#define FROM_ARM_STATUS 0x7E00B9B8
+#define   EMPTY             (1u << 30)
+static void __attribute__((noinline)) wait_from_ram(uint32_t us) { reg_wait(FROM_ARM_STATUS, EMPTY, 0, us); }
+
+/* 2: exactly the same, but from a copy of its instructions that's only ever run through the caches. */
+#define COPY_WORDS      64u
+static uint32_t copy[COPY_WORDS] __attribute__((aligned(256)));
+static void copy_wait(void)
 {
-    uint32_t bad = 0;
-    say("  %s: ", name);
-    for (int i = 0; i < 500; i++)
-        bad += !start_code(gated);
-    say("bad after %u of 500 resets\n", (unsigned)bad);
+    const uint8_t *from = (const uint8_t *)(uintptr_t)wait_from_ram;
+    volatile uint8_t *to = (volatile uint8_t *)copy;
+    for (uint32_t i = 0; i < sizeof copy; i++)
+        to[i] = from[i];
+    (void)to[sizeof copy - 1];
 }
+static void wait_from_cache(uint32_t us)
+{
+    ((void (*)(uint32_t))((uintptr_t)copy & 0x1FFFFFFF))(us);
+}
+
+/* 3: does the L2 cache read the rest of a line from the RAM when part of it is written? */
+#define L2_CONTROL      0x7EE01000
+#define   L2_NO_WRITE_ALLOCATE  (1u << 1)
+
+struct way {
+    const char *name;
+    bool from_cache, no_allocate;
+    uint32_t responses;
+};
+
+/* Draw for 2 seconds. */
+static void try(const struct way *w)
+{
+    say("%s", w->name);
+    column = 38;
+    stop_arm();
+    write_responses = w->responses;
+    (w->no_allocate ? reg_set : reg_clear)(L2_CONTROL, L2_NO_WRITE_ALLOCATE);
+    drawing = true;
+    if (!start_again() || !in_program()) {
+        say("didn't start: step %u, fault %u\n", (unsigned)shared()[SHARED_STEP],
+            (unsigned)shared()[SHARED_FAULT]);
+        return;
+    }
+    (w->from_cache ? wait_from_cache : wait_from_ram)(2000000);
+    uint32_t frames = shared()[SHARED_FRAMES], map = shared()[SHARED_MAP_US];
+    uint32_t sprites = shared()[SHARED_SPRITES_US], wrong = shared()[SHARED_WRONG];
+    if (!frames || !sprites) {
+        say("drew nothing: step %u, fault %u\n", (unsigned)shared()[SHARED_STEP], (unsigned)shared()[SHARED_FAULT]);
+        return;
+    }
+    map /= frames;
+    sprites /= frames;
+    uint32_t left = map < 16000 ? 16000 - map : 0;      /* about 0.7 ms of a frame is for other things */
+    say("map %u us, %u sprites %u us: about %u at 60 fps%s\n", (unsigned)map, SPRITES, (unsigned)sprites,
+        (unsigned)(left * SPRITES / sprites), wrong ? ", WRONG ANSWERS" : "");
+}
+
+static const struct way as_it_is = { "As it is", false, false, 0 };
+static const struct way all = { "2, 4 and 5 together", true, true, C0_BRESP2 };
 
 void stage_main(uint32_t version)
 {
@@ -251,43 +264,50 @@ void stage_main(uint32_t version)
     enum screen_problem problem = screen_on(true);
     if (problem)
         fail_at(FAIL_SCREEN, problem, 0);
-    if (!screen_for_linux(false, 32, &surface) || surface.depth != 32)
+    /* As RPIZeroMonitor has it, so that the scaler uses as much memory as it does there. */
+    const struct screen_wants wants = { .most_khz = 162000, .width = DRAW_WIDTH, .height = DRAW_HEIGHT };
+    screen_want(&wants);
+    if (!screen_for_linux(false, 16, &surface) || surface.width != DRAW_WIDTH || surface.height != DRAW_HEIGHT)
         fail(FAIL_SCREEN);
+    copy_wait();
 
-    say("RPIZeroFirmware speed test 8. This takes about 2 minutes.\n\n");
-
-    say("Starting: ");
-    arm_allow(1000 * MHZ, ARM_START_HZ);
+    say("RPIZeroFirmware speed test 9: drawing. This takes about a minute.\n\n");
     load_program();
     enum arm_result r = arm_start();
-    if (r != ARM_OK)
-        say("(arm_start: %u, power %u) ", (unsigned)r, arm_power_problem);
-    if (!report(r == ARM_OK && in_program() && works(1000)))
-        finished("It doesn't even do that.");
-
+    if (r != ARM_OK || !in_program()) {
+        say("arm_start: %u, power %u\n", (unsigned)r, arm_power_problem);
+        finished("It didn't start.");
+    }
     in_the_program = true;
+    say("ARM %u MHz measured, core %u MHz. Control %x, L2 %x, priorities", (unsigned)(arm_measured_hz / MHZ),
+        (unsigned)(core_hz / MHZ), (unsigned)reg_read(ARM_CONTROL0), (unsigned)reg_read(L2_CONTROL));
+    for (uint32_t at = 0x7E009000; at <= 0x7E009020; at += 4)
+        say(" %u", (unsigned)reg_read(at));
+    say("\nArbiters");
+    for (uint32_t at = 0x7E009040; at <= 0x7E00905C; at += 4)
+        say(" %x", (unsigned)reg_read(at));
+    say("\n\n");
+
+    static const struct way ways[] = {
+        { "2 GPU waits from its cache", true, false, 0 },
+        { "3 Write responses 1", false, false, C0_BRESP_MASK & ~C0_BRESP2 },
+        { "4 Write responses 2", false, false, C0_BRESP2 },
+        { "5 L2 doesn't allocate for writes", false, true, 0 },
+    };
+    try(&as_it_is);
+    for (unsigned i = 0; i < sizeof ways / sizeof ways[0]; i++)
+        try(&ways[i]);
+    try(&all);
+    try(&as_it_is);
+
+    say("\nIf the screen goes black in 15 seconds, that's the core at 400 MHz: photograph it now.\n");
+    wait_us(15000000);
     stop_arm();
     set_volts(VOLTS_AT_1GHZ);
-    arm_speed(1000 * MHZ);
-
-    say("\nFloating point, at 1000 MHz:\n");
-    count_float("as it was", false);
-    count_float("with its clock stopped as the reset ends", true);
-    count_float("as it was, again", false);
-
-    say("\nStarting the program 500 times, with another reset when it's bad:\n");
-    uint32_t good = 0, more = 0, most = 0;
-    for (int i = 0; i < 500; i++) {
-        bool ok = start_again();
-        more += resets;
-        most = resets > most ? resets : most;
-        if (ok && in_program() && works(30))
-            good++;
-        else
-            say("  stopped at step %u, fault %u at %x, %u wrong\n", (unsigned)shared()[SHARED_STEP],
-                (unsigned)shared()[SHARED_FAULT], (unsigned)shared()[SHARED_PC], (unsigned)shared()[SHARED_WRONG]);
-    }
-    say("  %u of 500 worked, with %u more resets, at most %u for one start\n", (unsigned)good, (unsigned)more,
-        (unsigned)most);
+    say("Core %s\n", core_speed(400 * MHZ) ? "at 400 MHz" : "wouldn't change");
+    try(&as_it_is);
+    try(&all);
+    stop_arm();
+    core_speed(CORE_START_HZ);
     finished("Finished.");
 }

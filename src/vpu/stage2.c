@@ -10,6 +10,7 @@
 #include "chip.h"
 #include "config.h"
 #include "core.h"
+#include "display.h"
 #include "edid.h"
 #include "fat.h"
 #include "gpio.h"
@@ -22,6 +23,7 @@
 #include "scaler.h"
 #include "screen.h"
 #include "tree.h"
+#include "trial.h"
 #include "usb_phy.h"
 #include "sd.h"
 #include "sdram.h"
@@ -31,6 +33,7 @@
 #define MB          (1u << 20)
 #define PM_RSTS     0x7E100020
 #define DMA_ENABLE  0x7E007FF0
+_Static_assert(LOG_ADDRESS == RAM_SIZE - STAGE2_SPACE - LOG_SPACE, "the log is in the wrong place");
 
 /* The partition that a reboot asked for is in every other bit of the reset status. */
 static uint32_t wanted_partition(void)
@@ -66,6 +69,7 @@ static void configure(void)
         if (!gpio_option(pins))
             fw_log("config: gpio=%s makes no sense\n", pins);
     uart_log(config_number("uart_2ndstage", 0));
+    display_configure();
     int32_t ms = (config_number("bootcode_delay", 0) + config_number("boot_delay", 0)) * 1000 +
                  config_number("boot_delay_ms", 0);
     for (; ms > 0; ms--)
@@ -118,7 +122,10 @@ static bool same_through_cache(uint32_t start, uint32_t end)
 void stage_main(uint32_t version)
 {
     (void)version;
+    keep_log();
     fw_log("Second stage\n");
+    if (trial_begin())
+        boot_config_name = "trial.txt";
     led(false);
     wait_us(300000);
     for (int i = 0; i < 3; i++) {
@@ -136,6 +143,7 @@ void stage_main(uint32_t version)
 
     if (!sd_init() || !fat_init())
         fail(FAIL_CARD);
+    trial_other_stage();
     configure();
     uint32_t start = now_us();
     if (!boot_load())
@@ -187,6 +195,7 @@ void stage_main(uint32_t version)
         for (bool on = true; !mailbox_serve(250000); on = !on) {
             led(on);
             speed_check();
+            trial_check();
         }
         led(false);
     } else if (!mailbox_serve(5000000)) {
@@ -197,5 +206,6 @@ void stage_main(uint32_t version)
     for (;;) {
         mailbox_serve(1000000);
         speed_check();
+        trial_check();
     }
 }

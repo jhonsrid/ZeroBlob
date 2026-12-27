@@ -44,10 +44,63 @@ void uart_init(void)
 static bool quiet;
 void uart_log(bool on) { quiet = !on; }
 
+/* Through the same view of the RAM as the ARM's (ARM_RAM), so that Linux sees it as it's written. */
+#ifndef LOG_MEMORY
+#define LOG_MEMORY ((volatile struct kept_log *)(uintptr_t)(0x40000000u | LOG_ADDRESS))
+#endif
+static bool keeping, line_started;
+
+static void keep(char c)
+{
+    volatile struct kept_log *log = LOG_MEMORY;
+    log->text[log->written % sizeof log->text] = c;
+    log->written++;
+}
+
+static void keep_digits(uint32_t v, unsigned width, char pad)
+{
+    char digits[10];
+    for (unsigned i = 0; i < width; i++, v /= 10)
+        digits[i] = v || !i ? (char)('0' + v % 10) : pad;
+    while (width)
+        keep(digits[--width]);
+}
+
+static void keep_char(char c)
+{
+    if (!line_started) {                    /* when, in seconds */
+        uint32_t ms = now_us() / 1000;
+        keep('[');
+        keep_digits(ms / 1000, 5, ' ');
+        keep('.');
+        keep_digits(ms % 1000, 3, '0');
+        keep(']');
+        keep(' ');
+    }
+    keep(c);
+    line_started = c != '\n';
+}
+
+void keep_log(void)
+{
+    LOG_MEMORY->written = 0;
+    LOG_MEMORY->magic = LOG_MAGIC;
+    keeping = true;
+}
+
+static void send(char c);
 static void put_char(char c)
 {
+    if (keeping)
+        keep_char(c);
+    if (!quiet)
+        send(c);
+}
+
+static void send(char c)
+{
     if (c == '\n')
-        put_char('\r');
+        send('\r');
     if (reg_wait(UART_FR, FR_TX_FULL, 0, 10000))
         reg_write(UART_DR, (uint8_t)c);
 }
@@ -70,7 +123,7 @@ static void put_number(uint32_t v, unsigned base, unsigned width, char pad, bool
 
 void fw_log(const char *fmt, ...)
 {
-    if (quiet)
+    if (quiet && !keeping)
         return;
     va_list ap;
     va_start(ap, fmt);

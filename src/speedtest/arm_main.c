@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * What the ARM does in the speed test: with its caches, MMU and floating point on, as Linux would, it
- * works through more memory than its caches hold, and checks that it always gets the same answer.
+ * works through more memory than its caches hold, and checks that it always gets the same answer. Then it draws
+ * what RPIZeroMonitor's demo does, in the same way: a map, and round sprites of 32x32, 16 bits to a pixel.
  */
 #include <stdint.h>
 #include "shared.h"
@@ -10,6 +11,9 @@
 #define WORK        ((uint32_t *)0x300000)
 #define TIMER       (*(volatile uint32_t *)0x20003004)
 #include "work.h"
+#define LINE        ((uint32_t *)0x380000)              /* a row of the map */
+#define BALL        ((uint16_t *)0x381000)
+#define GPU_MEMORY  496u                                /* MB: write-through from here on, as in RPIZeroMonitor */
 
 /* A step is noted at sp, which is SHARED too: the stack goes down from there. */
 #define STEP(n) "    mov r1, #" #n "\n    str r1, [sp]\n"
@@ -57,7 +61,7 @@ static void caches_on(void)
 {
     SHARED[SHARED_STEP] = 7;
     for (uint32_t i = 0; i < 4096; i++)
-        TABLE[i] = i << 20 | 0xC02 | (i == SHARED_ADDRESS >> 20 || i >= 512 ? 0x00 : 0x0C);
+        TABLE[i] = i << 20 | 0xC02 | (i == SHARED_ADDRESS >> 20 || i >= 512 ? 0x00 : i >= GPU_MEMORY ? 0x08 : 0x0C);
     SHARED[SHARED_STEP] = 8;
     uint32_t zero = 0, control;
     __asm__ volatile("mcr p15, 0, %0, c7, c7, 0\n"      /* nothing old in the caches */
@@ -79,12 +83,87 @@ static uint32_t cycles(void)
     return c;
 }
 
+static void drain(void) { __asm__ volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory"); }
+
+/* n is a multiple of 32. */
+static void burst(void *to, const void *from, uint32_t n)
+{
+    const uint8_t *end = (const uint8_t *)from + n;
+    __asm__ volatile("1: ldmia %1!, {r2-r6, r8-r10}\n"
+                     "   stmia %0!, {r2-r6, r8-r10}\n"
+                     "   cmp %1, %2\n"
+                     "   blo 1b" : "+r"(to), "+r"(from) : "r"(end)
+                     : "r2", "r3", "r4", "r5", "r6", "r8", "r9", "r10", "cc", "memory");
+}
+
+/* The first solid pixel of each row of a ball; it's symmetrical. */
+static uint32_t ball_start(uint32_t row)
+{
+    int32_t y = (int32_t)row * 2 - 31, x = 0;
+    while ((x * 2 - 31) * (x * 2 - 31) + y * y > 32 * 32 - 32)
+        x++;
+    return (uint32_t)x;
+}
+
+static void draw(uint32_t page, uint32_t pitch)
+{
+    uint32_t start = TIMER;
+    for (uint32_t y = 0; y < DRAW_HEIGHT; y++) {
+        for (uint32_t tile = 0; tile < DRAW_WIDTH / 32; tile++)
+            burst(LINE + tile * 16, BALL + y % 32 * 32, 64);
+        burst((void *)(page + y * pitch), LINE, DRAW_WIDTH * 2);
+    }
+    drain();
+    uint32_t middle = TIMER, random = 12345;
+    uint32_t starts[32];
+    for (uint32_t row = 0; row < 32; row++)
+        starts[row] = ball_start(row);
+    for (uint32_t i = 0; i < SPRITES; i++) {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        uint32_t x = (random & 0xFFFF) % (DRAW_WIDTH - 32), y = (random >> 16) % (DRAW_HEIGHT - 32);
+        for (uint32_t row = 0; row < 32; row++) {
+            uint32_t n = 32 - starts[row] * 2;
+            volatile uint16_t *to = (volatile uint16_t *)(page + (y + row) * pitch) + x + starts[row];
+            const uint16_t *from = BALL + row * 32 + starts[row];
+            if ((uint32_t)to & 2) {
+                *to++ = *from++;
+                n--;
+            }
+            /* Two pixels at a time, whichever way round they are in memory. */
+            volatile uint32_t *words = (volatile uint32_t *)to;
+            if ((uint32_t)from & 2) {
+                const uint32_t *f = (const uint32_t *)(from - 1);
+                uint32_t a = *f++;
+                for (; n >= 2; n -= 2, from += 2) {
+                    uint32_t b = *f++;
+                    *words++ = a >> 16 | b << 16;
+                    a = b;
+                }
+            } else {
+                for (; n >= 2; n -= 2, from += 2)
+                    *words++ = *(const uint32_t *)from;
+            }
+            if (n)
+                *(volatile uint16_t *)words = *from;
+        }
+    }
+    drain();
+    uint32_t end = TIMER;
+    SHARED[SHARED_MAP_US] += middle - start;
+    SHARED[SHARED_SPRITES_US] += end - middle;
+    SHARED[SHARED_FRAMES]++;
+}
+
 void arm_main(void)
 {
     SHARED[SHARED_STEP] = 6;
     caches_on();
     __asm__ volatile("mcr p15, 0, %0, c15, c12, 0" : : "r"(5));    /* count cycles */
     SHARED[SHARED_STEP] = 10;
+    for (uint32_t i = 0; i < 32 * 32; i++)
+        BALL[i] = (uint16_t)(i * 37);
     for (;;) {
         uint32_t us = TIMER, c = cycles();
         uint32_t got = work();
@@ -95,6 +174,8 @@ void arm_main(void)
             SHARED[SHARED_WRONG]++;
         SHARED[SHARED_KHZ] = us ? (uint32_t)((uint64_t)c * 1000 / us) : 0;
         SHARED[SHARED_LOOPS]++;
+        for (uint32_t i = 0; i < 8 && SHARED[SHARED_PAGE] && !SHARED[SHARED_STOP]; i++)
+            draw(SHARED[SHARED_PAGE], SHARED[SHARED_PITCH]);
         if (SHARED[SHARED_STOP]) {          /* about to be reset: use nothing outside the ARM */
             SHARED[SHARED_STOPPED] = 1;
             __asm__ volatile("mcr p15, 0, %0, c7, c14, 0\n"     /* empty the data cache */
