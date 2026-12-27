@@ -60,8 +60,8 @@ To try and be vaguely compatible with the existing firmware, this is all the opt
 
 | Option | Should work | |
 |--|--|--|
-| `arm_freq` | Yes | Up to 1000. *700* by default, (not Broadcom's 1000) |
-| `core_freq` | Yes | 250 to 400. *250* by default, (not Broadcom's 400) |
+| `arm_freq` | Yes | Up to 1000, the default |
+| `core_freq` | Yes | 250 to 400, the default. It doesn't change while running |
 | `arm_freq_min`, `force_turbo`, `initial_turbo`, `over_voltage` | Yes | They only matter with `arm_freq` above 700. `over_voltage` up to 6 |
 | `temp_limit` | Yes |  |
 | `gpu_freq`, `h264_freq`, `isp_freq`, `v3d_freq`, `sdram_freq` | No | RAM is always at 398 MHz |

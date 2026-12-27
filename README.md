@@ -1,16 +1,22 @@
 # RPIZeroFirmware
 
-Open firmware for the Raspberry Pi Zero (BCM2835).
+Open firmware for the Raspberry Pi Zero (BCM2835). Aim was so I don't have to use Broadcom's closed source `bootcode.bin`, `start[_cd].elf` and `fixup[_cd].dat` files, because even the cut down files are annoyingly large. Supports HDMI and sound-over-HDMI.
 
-Written just so I didn't have to use Broadcom's closed source `bootcode.bin`,
-`start[_cd].elf` and `fixup[_cd].dat` files, because even the cut down files are annoyingly large.
+Boots `RPIZeroMonitor` OS and Linux, but the only Linux tested was Rasperry Pi OS (Debian 12 and Debian 13 based versions).
 
-Boots `RPIZeroMonitor` OS and Linux too. Provides HDMI and sound-over-HDMI.
+Supports most of the broadcom 'config.txt' options, see OPTIONS.md for full details.
 
 Code is mostly either from Linux (for the HDMI, scaler and clock code), and rpi-open-firmware and lk-overlay (RAM, core clock and ARM start-up code).
 
+
 ## Not tested
-Only tried one screen, your mileage for HDMI may vary
+Only tried one screen, your mileage for HDMI may vary.
+
+
+## Trying bootcode.bin
+There's a ready-built `bootcode.bin` at the top level of the repo. (When building your own, that's created in `build/bootcode.bin`).
+
+To try it, put `bootcode.bin` on an existing OS's SD card in place of Broadcom's.
 
 ## Building
 Only built on MacOS, but I would expect Linux should be easy enough to work out.
@@ -21,10 +27,8 @@ Only built on MacOS, but I would expect Linux should be easy enough to work out.
 then just:
 `make`.
 
-## Trying bootcode.bin
-There's a ready-built `bootcode.bin` at the top level. (When building your own, that's created in `build/bootcode.bin`).
-
-To try it, put `bootcode.bin` on an existing OS's SD card in place of Broadcom's. It needs only `kernel.img` beside it; `config.txt` is optional. It reports on the serial port (pin 8, 115200 baud) and the green LED:
+## Serial
+This firmware reports on the serial port (pin 8, 115200 baud) and the green LED:
 
 | LED | |
 |--|--|
@@ -47,6 +51,7 @@ To try it, put `bootcode.bin` on an existing OS's SD card in place of Broadcom's
 | 11 | The ARM didn't start, or never asked the firmware for anything. Then long flashes: `enum arm_result` in `arm.h`, and `arm_power_problem` in `arm.c` if there was one |
 | 12 | The processor's caches didn't empty |
 | 13 | HDMI didn't start. Then long flashes: `enum screen_problem` in `screen.h` |
+
 
 ## Files
 

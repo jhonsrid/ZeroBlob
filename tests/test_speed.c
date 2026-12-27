@@ -139,7 +139,8 @@ static bool runs(uint32_t mhz)
 
 int main(void)
 {
-    start("", 0, 0);                        /* 700 MHz unless config.txt says otherwise */
+    start("arm_freq=700\ncore_freq=250", 0, 0);         /* the slowest: the voltage doesn't change */
+    CHECK(core_hz == 250000000 && core_mhz() < 250.01);
     speed_request(1000000000);
     CHECK(runs(700) && speed_most() == 700000000 && voltage_most() == 1350000);
     degrees = 85000, seconds(1);
@@ -150,7 +151,12 @@ int main(void)
     CHECK(runs(850));
     seconds(61);
     CHECK(runs(700));
-    start("arm_freq=1000", 0, 5);
+    start("", 0, 5);                        /* the usual speeds */
+    CHECK(runs(1000) && speed_least() == 700000000 && speed_most() == 1000000000);
+    CHECK(core_hz == 400000000 && core_mhz() > 399.99 && volts_are() == 5);
+    seconds(61);
+    CHECK(runs(700) && core_hz == 400000000 && volts_are() == 5);
+    start("arm_freq=1000\ncore_freq=250", 0, 5);
     /* Exactly what Broadcom's firmware has in these at 1 GHz, but for the last bit of the fraction. */
     CHECK(runs(1000) && *at(PLLB_CTRL) == 0x21034 && *at(PLLB_FRAC) / 2 == 0x15556 / 2 - 1);
     CHECK(volts_are() == 5 && voltage_now() == 1350000 && voltage_most() == 1350000 && speed_is_turbo());
@@ -202,7 +208,7 @@ int main(void)
     speed_request(700000000);
     CHECK(runs(1000) && speed_least() == 1000000000);
     /* As it always was. */
-    start("arm_freq=700", 0, 0);
+    start("arm_freq=700\ncore_freq=250", 0, 0);
     speed_request(1000000000);
     CHECK(runs(700) && speed_most() == 700000000);
     start("arm_freq=1200\narm_freq_min=100\n", 0, 5);

@@ -27,8 +27,9 @@
 
 #define MHZ                 1000000u
 #define MOST_ARM_MHZ        1000
-/* Not Broadcom's 1000 yet: that works, but hasn't been tried with a whole Linux system. See PLAN.md. */
-#define USUAL_ARM_MHZ       700
+/* Without arm_freq and core_freq in config.txt: the same as Broadcom's on a Zero. */
+#define USUAL_ARM_MHZ       1000
+#define USUAL_CORE_MHZ      400
 #define LEAST_ARM_MHZ       300             /* the PLL can't go slower */
 #define HOT_ARM_HZ          (ARM_START_HZ / 2)
 
@@ -134,8 +135,8 @@ void speed_init(void)
     if (volts_high < volts_low)             /* never less than we've been running with */
         volts_high = volts_low;
 
-    uint32_t core = mhz_option("core_freq", CORE_START_HZ / MHZ, CORE_START_HZ / MHZ, CORE_MOST_HZ / MHZ);
-    /* What it starts with is enough for the usual speeds. For more, it's raised now and stays there. */
+    uint32_t core = mhz_option("core_freq", USUAL_CORE_MHZ, CORE_START_HZ / MHZ, CORE_MOST_HZ / MHZ);
+    /* What it starts with is enough for 700 and 250 MHz. For more, it's raised now and stays there. */
     if (most > ARM_START_HZ || core != CORE_START_HZ) {
         if (!prepare_regulator() || !set_volts(volts_high)) {
             core = CORE_START_HZ;
