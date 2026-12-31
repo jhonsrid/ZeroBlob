@@ -54,25 +54,95 @@ static struct surface surface(const struct layout *l)
 #endif
 static volatile uint32_t *memory(void) { return RAM_POINTER(arm_ram, FB_ADDRESS); }
 
-static void draw_bars(const struct layout *l, bool black)
+/* The splash: a few colours, each row a little further round than the last, blended into each other by a
+ * quadratic B-spline. That has no visible joins, and only needs two additions a pixel for each of
+ * red, green and blue. Nothing is outside the range of the colours it blends: they stay clear of 0, for
+ * the rounding, and of 0xFF, for the dither. */
+#define PATCHES_ACROSS  4
+#define PATCHES_DOWN    2
+#define SPLASH_BITS     20                  /* of fraction */
+static const uint32_t splash_colours[PATCHES_DOWN + 2][PATCHES_ACROSS + 2] = {
+    { 0xF04030, 0xF08010, 0xE0D010, 0x30E060, 0x10B0F0, 0x3040F0 },
+    { 0xF01070, 0xF04020, 0xF0B010, 0x80E030, 0x10D0C0, 0x1070F0 },
+    { 0xC010D0, 0xF01080, 0xF06020, 0xE0D010, 0x30E070, 0x10B0F0 },
+    { 0x5020F0, 0xB010E0, 0xF02070, 0xF09010, 0xA0E020, 0x10D0B0 },
+};
+
+/* A point on the curve, at/size of the way through the patch that p[0] to p[2] shape. */
+static int32_t blend(const int32_t p[3], uint32_t at, uint32_t size)
 {
-    static const uint32_t colours[8] = {
-        0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0x000000,
+    int32_t t = (int32_t)((at << 10) / size), u = 1024 - t;
+    return (p[0] * u * u + p[1] * (1024 * 1024 + 2 * t * u) + p[2] * t * t) >> (21 - SPLASH_BITS / 2);
+}
+
+static void draw_splash(const struct layout *l)
+{
+    /* An even spread of thresholds: without it, 16 bits to a pixel shows as bands. */
+    static const uint8_t dither[4][4] = {
+        { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 },
     };
-    const uint32_t words = l->depth == 32 ? l->width : l->width / 2, edge_words = l->depth == 32 ? 2 : 1;
+    const bool deep = l->depth == 32;
     for (uint32_t y = 0; y < l->height; y++) {
-        volatile uint32_t *row = memory() + y * pitch(l) / 4;
-        for (uint32_t x = 0; x < words; x++) {
-            /* Within a white line at the very edge, to see if any is cut off. */
-            bool edge = y < 2 || y >= l->height - 2 || x < edge_words || x >= words - edge_words;
-            uint32_t c = black ? 0 : edge ? 0xFFFFFF : colours[x * 8 / words];
-            if (l->depth == 16) {           /* each part is all or nothing */
-                c = (c & 0xF80000) >> 8 | (c & 0xFC00) >> 5 | (c & 0xF8) >> 3;
-                c |= c << 16;
+        volatile uint32_t *out = memory() + y * pitch(l) / 4;
+        const uint32_t down = y * PATCHES_DOWN / l->height;
+        const uint32_t top = (down * l->height + PATCHES_DOWN - 1) / PATCHES_DOWN;
+        const uint32_t bottom = ((down + 1) * l->height + PATCHES_DOWN - 1) / PATCHES_DOWN;
+
+        int32_t row[3][PATCHES_ACROSS + 2]; /* this row's colours, with 10 bits of fraction */
+        for (uint32_t c = 0; c < 3; c++)
+            for (uint32_t i = 0; i < PATCHES_ACROSS + 2; i++) {
+                int32_t p[3];
+                for (uint32_t j = 0; j < 3; j++)
+                    p[j] = splash_colours[down + j][i] >> (16 - 8 * c) & 0xFF;
+                row[c][i] = blend(p, y - top, bottom - top);
             }
-            row[x] = c;
+
+        int32_t add[4], add_green[4];       /* up to one step of what the pixel can hold */
+        for (uint32_t i = 0; i < 4; i++) {
+            add[i] = dither[y & 3][i] << (SPLASH_BITS - 4 + (deep ? 0 : 3));
+            add_green[i] = dither[y & 3][i] << (SPLASH_BITS - 4 + (deep ? 0 : 2));
+        }
+
+        uint32_t x = 0, pair = 0;
+        for (uint32_t across = 0; across < PATCHES_ACROSS; across++) {
+            const uint32_t end = (across + 1) * l->width / PATCHES_ACROSS;
+            const int32_t n = (int32_t)(end - x);
+            int32_t v[3], step[3], more[3]; /* the colour, what to add to it, and what to add to that */
+            for (uint32_t c = 0; c < 3; c++) {
+                const int32_t *p = &row[c][across], scale = 1 << (SPLASH_BITS - 10);
+                v[c] = (p[0] + p[1]) * (scale / 2);
+                more[c] = (p[0] - 2 * p[1] + p[2]) * scale / n / n;
+                step[c] = (p[1] - p[0]) * scale / n + more[c] / 2;
+            }
+            /* By name, so that they're all in registers: this is most of the time it takes. */
+            int32_t r = v[0], g = v[1], b = v[2], r_step = step[0], g_step = step[1], b_step = step[2];
+            const int32_t r_more = more[0], g_more = more[1], b_more = more[2];
+            for (; x < end; x++) {
+                const uint32_t red = (uint32_t)(r + add[x & 3]) >> SPLASH_BITS;
+                const uint32_t green = (uint32_t)(g + add_green[x & 3]) >> SPLASH_BITS;
+                const uint32_t blue = (uint32_t)(b + add[x & 3]) >> SPLASH_BITS;
+                r += r_step, r_step += r_more;
+                g += g_step, g_step += g_more;
+                b += b_step, b_step += b_more;
+                if (deep) {
+                    *out++ = red << 16 | green << 8 | blue;
+                } else {                    /* written two at a time */
+                    uint32_t pixel = (red & 0xF8) << 8 | (green & 0xFC) << 3 | blue >> 3;
+                    if (x & 1)
+                        *out++ = pair | pixel << 16;
+                    else
+                        pair = pixel;
+                }
+            }
         }
     }
+}
+
+static void clear(const struct layout *l)
+{
+    volatile uint32_t *p = memory();
+    for (uint32_t i = 0, n = pitch(l) / 4 * l->whole_height; i < n; i++)
+        p[i] = 0;
 }
 
 static uint8_t edid[2 * EDID_BLOCK];
@@ -109,13 +179,16 @@ enum screen_problem screen_on(bool splash)
         return SCREEN_NO_PLL;
 
     const uint32_t w = clamp(1280, 0, mode->width), h = clamp(720, 0, mode->height);
-    const struct layout bars = { w, h, w, h, 0, 0, 16 };
+    const struct layout first = { w, h, w, h, 0, 0, 16 };
     progress = 2;
-    draw_bars(&bars, !splash);
+    if (splash)
+        draw_splash(&first);
+    else
+        clear(&first);
     progress = 3;
     scaler_init();
     progress = 4;
-    struct surface s = surface(&bars);
+    struct surface s = surface(&first);
     bool ok = hdmi_on(HDMI_POWER, mode, &s);
 
     progress = 5;
@@ -165,9 +238,7 @@ static bool allocate(void)
     wanted.x = clamp(wanted.x, 0, wanted.whole_width - wanted.width) & ~1u;
     wanted.y = clamp(wanted.y, 0, wanted.whole_height - wanted.height);
     given = wanted;
-    volatile uint32_t *p = memory();
-    for (uint32_t i = 0, n = pitch(&given) / 4 * given.whole_height; i < n; i++)
-        p[i] = 0;
+    clear(&given);
     struct surface s = surface(&given);
     scaler_change(&s, mode->width, mode->height);
     return allocated = true;
@@ -190,7 +261,7 @@ bool screen_for_linux(bool splash, uint32_t depth, struct surface *s)
     if (!allocate())
         return false;
     if (splash)
-        draw_bars(&given, false);
+        draw_splash(&given);
     *s = surface(&given);
     return true;
 }

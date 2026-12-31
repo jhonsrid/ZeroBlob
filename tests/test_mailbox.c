@@ -268,6 +268,32 @@ static void broadcoms(void)
         printf("mailbox: no capture, so not compared with Broadcom's\n");
 }
 
+static int part(const struct surface *s, uint32_t x, uint32_t y, int c)
+{
+    uint32_t word = framebuffer[y * s->pitch / 4 + x * s->depth / 32];
+    if (s->depth == 32)
+        return word >> (16 - 8 * c) & 0xFF;
+    word >>= x % 2 * 16;
+    return c == 0 ? word >> 8 & 0xF8 : c == 1 ? word >> 3 & 0xFC : word << 3 & 0xF8;
+}
+
+/* It's smooth everywhere, with no seams where its patches meet, nor anything that wrapped round. */
+static void check_splash(const struct surface *s)
+{
+    const int most = s->depth == 32 ? 3 : 16;
+    bool smooth = true;
+    for (uint32_t y = 0; y < s->height; y++)
+        for (uint32_t x = 0; x < s->width; x++)
+            for (int c = 0; c < 3; c++)
+                smooth &= (!x || abs(part(s, x, y, c) - part(s, x - 1, y, c)) <= most) &&
+                          (!y || abs(part(s, x, y, c) - part(s, x, y - 1, c)) <= most);
+    CHECK(smooth);
+    const uint32_t right = s->width - 1, bottom = s->height - 1;
+    CHECK(part(s, 0, 0, 0) > 0xC0 && part(s, 0, 0, 2) < 0x80);              /* red */
+    CHECK(part(s, right, 0, 2) > 0xC0 && part(s, right, 0, 0) < 0x40);      /* blue */
+    CHECK(part(s, 0, bottom, 2) > 0xA0 && part(s, 0, bottom, 1) < 0x40);    /* purple */
+}
+
 int main(void)
 {
     boot.arm_size = 496u << 20;
@@ -276,10 +302,10 @@ int main(void)
     CHECK(screen_on(true) == 0);
     struct surface s;
     CHECK(screen_for_linux(true, 16, &s) && s.width == 1920 && s.height == 1080 && s.pitch == 3840);
-    CHECK(framebuffer[0] == 0xFFFFFFFF && framebuffer[960 * 500 + 500] == 0xF81FF81F);
+    check_splash(&s);
     CHECK(screen_for_linux(true, 32, &s) && s.width == 1920 && s.height == 1080 && s.pitch == 7680);
-    CHECK(framebuffer[1920 * 500 + 1100] == 0xFF00FF && framebuffer[1920 * 500 + 300] == 0xFFFF00);
-    CHECK(framebuffer[0] == 0xFFFFFF && s.address == (ARM_RAM | 496u << 20));
+    check_splash(&s);
+    CHECK(s.address == (ARM_RAM | 496u << 20));
     broadcoms();
     boot.gpu_start = 508u << 20;            /* no config.txt: there isn't room for all of it */
     CHECK(screen_for_linux(false, 32, &s) && s.width == 1280 && s.height == 720 && s.depth == 16 && !framebuffer[0]);

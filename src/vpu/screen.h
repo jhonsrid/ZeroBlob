@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Turn HDMI on, in the mode that suits the screen (1080p if it doesn't say), with coloured bars until there's a framebuffer. Returns 0, or what's
+/* Turn HDMI on, in the mode that suits the screen (1080p if it doesn't say), with a splash of colour (or black) until there's a framebuffer. Returns 0, or what's
  * wrong: */
 enum screen_problem {
     SCREEN_NO_PLL = 1,          /* PLLD didn't lock */
