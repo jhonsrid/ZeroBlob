@@ -102,6 +102,23 @@ To try and be vaguely compatible with the existing firmware, this is all the opt
 | `disable_overscan`, `overscan_left`, `overscan_right`, `overscan_top`, `overscan_bottom`, `overscan_scale` | No | There's never any overscan |
 | `display_hdmi_rotate`, `display_rotate`, `dispmanx_offline` | No |  |
 
+### Red and blue: `bcm2708_fb.fbswap`
+
+This goes in `cmdline.txt`, not `config.txt`. It tells the OS which way round red and blue are in a 32-bit pixel. Ours have blue in the lowest byte, which is `bcm2708_fb.fbswap=1`. Without it, the drivers below assume the opposite, so red and blue are swapped.
+
+You shouldn't need to set it. The firmware adds `bcm2708_fb.fbswap=1` to the kernel's command line if:
+
+- the device tree has `/soc/fb`, and it isn't disabled. That's the older framebuffer driver: NetBSD's `genfb`, or Linux's `bcm2708_fb` (without `vc4-kms-v3d`)
+- and `cmdline.txt` doesn't have `bcm2708_fb.fbswap=` already. If it does, with 0 or 1, that's left as it is
+
+To check the colours, run this on the HDMI console (not over serial, where the colours are your terminal's own):
+
+```sh
+printf '\033[31mred \033[34mblue\033[0m\n'
+```
+
+"red" should be red, and "blue" blue. If they're the other way round, see whether `cmdline.txt` has `bcm2708_fb.fbswap=0`.
+
 ## What we don't have
 
 | Option | Should work | |

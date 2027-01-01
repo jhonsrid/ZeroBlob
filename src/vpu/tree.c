@@ -226,6 +226,22 @@ static const char *serial_name(void)
     return path && strstr(path, "serial@7e215040") ? "ttyS0" : "ttyAMA0";
 }
 
+/* Is the older framebuffer driver on, which asks us for its framebuffer? Linux's bcm2708_fb, or NetBSD's genfb. */
+static bool older_driver(const void *fdt)
+{
+    int n = fdt_path_offset(fdt, "/soc/fb");
+    const char *status = n >= 0 ? fdt_getprop(fdt, n, "status", 0) : 0;
+    return n >= 0 && (!status || strcmp(status, "disabled"));
+}
+
+/* That driver can't ask which way round red and blue are, and guesses wrong unless it's told. */
+static const char *colour_order(const char *old)
+{
+    static const char option[] = "bcm2708_fb.fbswap=";
+    return !older_driver(tree->fdt) || (old && strstr(old, option)) || strstr(boot.command_line, option) ?
+           "" : "bcm2708_fb.fbswap=1 ";
+}
+
 /* What the tree has, then ours, then cmdline.txt. */
 static void add_command_line(uint32_t serial)
 {
@@ -245,9 +261,10 @@ static void add_command_line(uint32_t serial)
     /* A USB network adapter with no address of its own gets this one. */
     length += (uint32_t)snprintf(line + length, most - length,
                                  "smsc95xx.macaddr=B8:27:EB:%02X:%02X:%02X vc_mem.mem_base=0x%x "
-                                 "vc_mem.mem_size=0x%x %s", (unsigned)(serial >> 16 & 0xFF),
+                                 "vc_mem.mem_size=0x%x %s%s", (unsigned)(serial >> 16 & 0xFF),
                                  (unsigned)(serial >> 8 & 0xFF), (unsigned)(serial & 0xFF),
-                                 (unsigned)boot.gpu_start, (unsigned)RAM_SIZE, display_for_linux());
+                                 (unsigned)boot.gpu_start, (unsigned)RAM_SIZE, display_for_linux(),
+                                 colour_order(old));
     static const char from[] = "console=serial0";
     for (const char *s = boot.command_line; *s && length < most - 32; ) {
         bool word = s == boot.command_line || s[-1] == ' ';
@@ -387,15 +404,13 @@ bool tree_screen(uint32_t address, uint32_t pixels, uint32_t width, uint32_t hei
                  uint32_t depth)
 {
     void *to = arm_memory(address);
-    int n = fdt_path_offset(to, "/soc/fb");
-    const char *status = n >= 0 ? fdt_getprop(to, n, "status", 0) : 0;
-    if (n >= 0 && (!status || strcmp(status, "disabled")))
+    if (older_driver(to))
         return false;
 
     char path[48];
     const char *name = path + snprintf(path, sizeof path, "/chosen/");
     snprintf(path, sizeof path, "/chosen/framebuffer@%x", (unsigned)pixels);
-    n = fdt_path_offset(to, "/aliases");
+    int n = fdt_path_offset(to, "/aliases");
     if (n >= 0)
         fdt_setprop_string(to, n, "display0", path);
     n = fdt_path_offset(to, "/chosen");

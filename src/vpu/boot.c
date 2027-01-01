@@ -146,6 +146,15 @@ static const char *kernel_name(void)
     return name && *name ? name : "kernel.img";
 }
 
+/* Without device_tree: whichever of the two names is there, after the prefix. */
+static const char *usual_tree(void)
+{
+    char path[MOST_PATH];
+    struct fat_file file;
+    return os_path(path, DEVICE_TREE, sizeof DEVICE_TREE - 1) && fat_open(path, &file) ?
+           DEVICE_TREE : OTHER_TREE;
+}
+
 /* os_prefix only counts if there's a kernel and device tree there. */
 static void choose_prefix(void)
 {
@@ -159,7 +168,7 @@ static void choose_prefix(void)
     struct fat_file file;
     prefix = wanted;
     if (!tree)
-        tree = DEVICE_TREE;
+        tree = usual_tree();
     if (!find(kernel, word_length(kernel, 0), &file) ||
         (*tree && !find(tree, word_length(tree, 0), &file))) {
         fw_log("boot: so os_prefix=%s is ignored\n", wanted);
@@ -220,8 +229,7 @@ static bool load_tree(void)
     if (name && !*name)
         return true;
     if (!name)
-        name = os_path(path, DEVICE_TREE, sizeof DEVICE_TREE - 1) && fat_open(path, &file) ?
-               DEVICE_TREE : OTHER_TREE;
+        name = usual_tree();
     if (!os_path(path, name, word_length(name, 0)) || !fat_open(path, &file) || !overlay_path(overlays)) {
         fw_log("boot: no device tree\n");
         return true;

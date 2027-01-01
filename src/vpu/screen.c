@@ -28,6 +28,7 @@ struct layout {
     uint32_t depth;                     /* 16 or 32 bits to a pixel */
 };
 static struct layout wanted, given;
+static uint32_t asked_width, asked_height;  /* to show, before we made it fit the screen */
 static bool allocated, blank, released;
 static uint32_t pixel_hz;
 static const struct video_mode *mode;
@@ -298,6 +299,8 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
         return -1;
     switch (tag) {
     case 0x00048003:                        /* set the size that shows */
+        asked_width = v[0];
+        asked_height = v[1];
         wanted.width = clamp(v[0], 16, mode->width) & ~1u;
         wanted.height = clamp(v[1], 16, mode->height);
         /* fall through */
@@ -306,8 +309,10 @@ int screen_tag(uint32_t tag, volatile uint32_t *v, uint32_t words)
         v[1] = wanted.height;
         return 8;
     case 0x00048004:                        /* the size in memory */
-        wanted.whole_width = clamp(v[0], wanted.width, 4096);
-        wanted.whole_height = clamp(v[1], wanted.height, FB_SPACE / pitch(&wanted));
+        /* If it only wants what shows, that's what we made of it: a 4K screen's size wouldn't fit. */
+        wanted.whole_width = v[0] == asked_width ? wanted.width : clamp(v[0], wanted.width, 4096);
+        wanted.whole_height = v[1] == asked_height ? wanted.height :
+                              clamp(v[1], wanted.height, FB_SPACE / pitch(&wanted));
         /* fall through */
     case 0x00040004:
         v[0] = wanted.whole_width;

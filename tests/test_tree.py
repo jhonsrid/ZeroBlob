@@ -50,6 +50,7 @@ BASE = b"""/dts-v1/; / { model = "Raspberry Pi Zero"; compatible = "raspberrypi,
   i2c1: i2c@3 { status = "disabled"; };
   __overrides__ { a = <&a>, "status"; speed = <&a>, "speed:0"; i2c1 = <&i2c1>, "status"; }; };"""
 SERIAL1 = BASE.replace(b"a@1", b"serial@7e215040")
+OLD_DRIVER = BASE.replace(b"i2c1: i2c@3", b'soc { fb: fb { compatible = "brcm,bcm2835-fb"; status = "ok"; }; }; i2c1: i2c@3')
 ONE = b"""/dts-v1/; /plugin/; / { compatible = "brcm,bcm2835";
   fragment@0 { target = <&b>; one: __overlay__ { one = <1>; text = "none"; }; };
   fragment@1 { target = <&b>; __dormant__ { extra; }; };
@@ -69,7 +70,9 @@ def small(tmp):
     blob = lambda source: dtc(source, "dts", "dtb")
     card = Card(tools[0], tmp, {
         "kernel.img": b"k" * 5000, "initramfs": b"i" * 3000, "cmdline.txt": b"console=serial0,115200 xconsole=serial0 end",
-        "bcm2708-rpi-zero.dtb": blob(BASE), "serial1.dtb": blob(SERIAL1), "cut.dtb": blob(BASE)[:600],
+        "bcm2708-rpi-zero.dtb": blob(BASE), "serial1.dtb": blob(SERIAL1), "fb.dtb": blob(OLD_DRIVER),
+        "nofb.dtb": blob(OLD_DRIVER.replace(b'"ok"', b'"disabled"')), "swap.txt": b"bcm2708_fb.fbswap=0 end",
+        "cut.dtb": blob(BASE)[:600],
         "overlays/README": b"", "overlays/overlay_map.dtb": blob(MAP), "overlays/one.dtbo": blob(ONE),
         "overlays/two.dtbo": blob(TWO), "overlays/nowhere.dtbo": blob(NOWHERE), "overlays/half.dtbo": blob(HALF),
         "overlays/cut.dtbo": blob(ONE)[:300], "overlays/text.dtbo": b"not a tree", "overlays/other.dtbo": blob(TWO),
@@ -109,6 +112,13 @@ def small(tmp):
     # The screen's mode, for Linux.
     expect("hdmi_group=1\nhdmi_mode=4", args=f'"base {ours % 0x1f000000}video=HDMI-A-1:1280x720M@60 {line}"')
     expect("hdmi_group=1\nhdmi_mode=4\ndisable_fw_kms_setup=1", args=f'"base {ours % 0x1f000000}{line}"')
+    # The order of its colours, for the older driver; unless cmdline.txt says.
+    swap = "bcm2708_fb.fbswap=1 "
+    expect("device_tree=fb.dtb", args=f'"base {ours % 0x1f000000}{swap}{line}"')
+    expect("device_tree=fb.dtb\nhdmi_group=1\nhdmi_mode=4",
+           args=f'"base {ours % 0x1f000000}video=HDMI-A-1:1280x720M@60 {swap}{line}"')
+    expect("device_tree=fb.dtb\ncmdline=swap.txt", args=f'"base {ours % 0x1f000000}bcm2708_fb.fbswap=0 end"')
+    expect("device_tree=nofb.dtb", args=f'"base {ours % 0x1f000000}{line}"')
     # Overlays, and whose parameters they are.
     expect("dtoverlay=one", one="<0x01>", text='"none"', extra=None)
     expect("dtoverlay=one,one=2,text=hello,extra", one="<0x02>", text='"hello"', extra="")
@@ -198,6 +208,7 @@ def real(tmp):
     # Without vc4-kms-v3d, Linux's other framebuffer driver is on, and that's not there.
     dtb, said, log = build(card, "", tmp, "plain")
     assert said["screen"] == "0" and not any(n.startswith(FRAMEBUFFER) for n in properties(dtb))
+    assert "bcm2708_fb.fbswap=1" in words(properties(dtb)["/chosen/bootargs"])
     shutil.copy(f"{tmp}/real0.dtb", os.path.join(os.path.dirname(tools[0]), "zero.dtb"))
     print(f"tree: the same as Broadcom's firmware made, except for {len(DIFFERENT)} things, VCHIQ and the framebuffer's address")
 

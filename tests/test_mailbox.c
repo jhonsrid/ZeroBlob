@@ -113,6 +113,21 @@ static void legacy_framebuffer(uint32_t base, uint32_t depth)
     CHECK(shown.address == (ARM_RAM | boot.gpu_start) && shown.width == 1920 && shown.pitch == bytes && shown.depth == depth);
 }
 
+/* What NetBSD's genfb sends, with the size that the screen likes best: here, more than we can do. */
+static void netbsd_framebuffer(uint32_t width, uint32_t height)
+{
+    uint32_t list[] = {
+        0, 0, 0x48003, 8, 0, width, height, 0x48004, 8, 0, width, height, 0x48005, 4, 0, 32, 0x48007, 4, 0, 2,
+        0x40001, 8, 0, 4096, 0, 0x40002, 4, 0, 0, 0x40008, 4, 0, 0, 0, 0, 0,
+    };
+    list[0] = sizeof list;
+    property_message(list, 1024);
+    CHECK(list[1] == MESSAGE_OK);
+    CHECK(list[5] == 1920 && list[6] == 1080 && list[10] == 1920 && list[11] == 1080 && list[15] == 32);
+    CHECK(list[23] == (ARM_RAM | boot.gpu_start) && list[24] == 7680 * 1080 && list[32] == 7680);
+    CHECK(shown.width == 1920 && shown.height == 1080 && shown.pitch == 7680 && shown.depth == 32);
+}
+
 static void linux_asks(void)
 {
     CHECK(ask(0x1, 1, 0, 0) && ask(0x2, 1, 0, 0) && ask(0x3, 5, 0, 0) && ask(0x30046, 1, 0xFFFF, 0));
@@ -155,6 +170,11 @@ static void linux_asks(void)
     CHECK(ask(0x48013, 1, 0, 0));
     legacy_framebuffer(0x9A000000, 32);
     legacy_framebuffer(0, 16);
+    legacy_framebuffer(0, 32);
+    netbsd_framebuffer(3840, 2160);
+    netbsd_framebuffer(1920, 1080);
+    /* More in memory than shows is still there if it's asked for: two pages. */
+    CHECK(ask(0x48003, 2, 1280, 720) && ask(0x48004, 2, 1280, 1440) && m[5] == 1280 && m[6] == 1440);
     legacy_framebuffer(0, 32);
     CHECK(ask(0x40002, 1, 1, 0) && m[5] == 1 && black && ask(0x40002, 1, 0, 0) && !black);
     /* The rest. */

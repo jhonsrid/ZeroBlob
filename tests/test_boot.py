@@ -18,7 +18,7 @@ files = {name: rng.randbytes(size) for name, size in {
     "second.gz": 1_023, "stub.bin": 700, "big stub.bin": 40_000, "bcm2708-rpi-zero.dtb": 100,
     "new/kernel.img": 3_000, "new/bcm2708-rpi-zero.dtb": 100, "new/initramfs": 900,
     "halfway/kernel.img": 3_000, "upstream/kernel.img": 2_000,
-    "upstream/bcm2708-rpi-zero.dtb": 100}.items()}
+    "upstream/bcm2708-rpi-zero.dtb": 100, "dtb/bcm2835-rpi-zero.dtb": 100}.items()}
 files |= {"cmdline.txt": b"root=/dev/mmcblk0p2 rootwait\nsecond line", "other.txt": b"other",
           "new/cmdline.txt": b"new one\r\n", "long.txt": b"y" * 3000,
           "extra.txt": b"test=included\n[none]\ntest=no\ninclude nothing.txt\n",
@@ -98,6 +98,11 @@ with tempfile.TemporaryDirectory() as tmp:
     expect(card, "os_prefix=halfway/\ndevice_tree=", kernel=loaded(0x8000, "halfway/kernel.img"))
     expect(card, "os_prefix=new/\ncmdline=/other.txt", cmdline="other")
     expect(card, "upstream_kernel=1", kernel=loaded(0x8000, "upstream/kernel.img"))
+    # NetBSD's: only the original Linux's name for the device tree, and the rest is outside the prefix.
+    expect(card, "upstream_kernel=1\nos_prefix=dtb/\ncmdline=../cmdline.txt\nkernel=/kernel7.img\n"
+           "[pi0]\nkernel=/kernel.img\n[pi0w]\nkernel=/kernel.img\n[all]",
+           ["can't use dtb/bcm2835-rpi-zero.dtb"], kernel=loaded(0x8000, "kernel.img"),
+           cmdline="root=/dev/mmcblk0p2 rootwait")
     # The ARM stub.
     expect(card, "armstub=stub.bin", stub="1")
     expect(card, "armstub=big stub.bin", stub="0")
